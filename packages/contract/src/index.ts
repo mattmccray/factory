@@ -13,6 +13,8 @@ export { parseFields } from './fields';
 export { compactTokens, formatShow, formatUsage, usageSummary } from './show';
 export type { Usage, UsageCounts, UsageReader, UsageTotal, UsageUnavailable, UsageWindow } from './usage';
 export { AGENT_ID_PATTERN, EPIC_STRETCH_ENDS, EPIC_STRETCH_STARTS, JOB_STRETCH_ENDS, JOB_STRETCH_STARTS, isAgentId, openStretch, readUsage, stretchUsages, tokensOf, totalOf, unavailable } from './usage';
+export type { Backlog, BacklogInput, BacklogItem, BacklogKind, DocMeta, QueuedLine } from './backlog';
+export { buildBacklog, docMeta, isBacklogSlug, parseBacklogLines, pointedSlugs } from './backlog';
 export type { Manifest } from './manifest';
 export { checkManifestPath, parseManifest } from './manifest';
 export type { Registry, RegistryProject } from './registry';

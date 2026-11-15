@@ -6,6 +6,7 @@
 //   abandon <id> "<reason>" [--force] [--delete-branch]
 //   archive <id> | --all [--force]
 //   prune
+//   backlog                                       (backlog.ts; read-only)
 //   doctor
 //   epic start|event|next|show|abandon <slug> …   (epic.ts)
 // This is everything the installed, self-contained `factory/cli.ts` carries (`installed.ts`).
@@ -14,6 +15,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { appendEvent, archiveEnabled, checkClaim, checkSlug, claimJob, epicBranch, epicSlugs, isEpicSlug, isJobId, formatShow, mergeTarget, parseConfig, parseEventInput, parseFields, project, readEpicLog, readLog, rebuildAll } from '@factory/contract';
 import { abandonJob } from './abandon';
+import { formatBacklog, readBacklog } from './backlog';
 import { archiveEpic, archiveJob, archivedIds, isEpicTerminal, isTerminal, localJobIds, readLocalEpic, readLocalJob } from './archive';
 import { doctor } from './doctor';
 import { EPIC_USAGE, runEpic } from './epic';
@@ -42,9 +44,10 @@ export const USAGE = {
   abandon: 'usage: abandon <id> "<reason>" [--force] [--delete-branch]',
   archive: 'usage: archive <id> | --all [--force]',
   prune: 'usage: prune',
+  backlog: 'usage: backlog',
   ...EPIC_USAGE,
   // The installed CLI's top-level usage line; `doctor`, `abandon`, `archive`, and `prune` are documented in docs/contract/v1.md.
-  all: 'usage: claim <slug> [k=v …] | event <id> <type> [k=v …] | rebuild <id>|--all | show <id>',
+  all: 'usage: claim <slug> [k=v …] | event <id> <type> [k=v …] | rebuild <id>|--all | show <id> | backlog',
 };
 
 // Runs one core command; an unknown or missing command is a usage error naming `usage`.
@@ -55,6 +58,12 @@ export async function dispatchCore(argv: readonly string[], io: Io, usage: strin
     const findings = await doctor(io.root);
     for (const f of findings) io.stdout(f.line);
     return findings.every((f) => f.ok) ? 0 : 1;
+  }
+  if (cmd === 'backlog') {
+    // Read-only and tolerant: it needs no config.json, and a missing file is an empty group.
+    if (rest.length > 0) throw new Error(USAGE.backlog);
+    for (const line of formatBacklog(await readBacklog(io.root))) io.stdout(line);
+    return 0;
   }
   const config = parseConfig(JSON.parse(await readFile(join(io.root, 'config.json'), 'utf8')));
   switch (cmd) {
