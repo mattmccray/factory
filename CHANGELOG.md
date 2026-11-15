@@ -1,3 +1,9 @@
+## v0.7.0 (2026-11-14)
+
+### Added
+
+- CLI: add the read-only backlog command with orphans (095-cli-backlog-overview)
+
 ## v0.6.1 (2026-11-11)
 
 ### Fixed
