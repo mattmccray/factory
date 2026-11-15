@@ -1,7 +1,7 @@
-// factory 0.6.1 · managed file, do not edit: it is replaced on upgrade. Project settings go in the overlay: factory/config.json
+// factory 0.7.0 · managed file, do not edit: it is replaced on upgrade. Project settings go in the overlay: factory/config.json
 // packages/cli/src/core.ts
-import { readFile as readFile6 } from "fs/promises";
-import { dirname as dirname8, join as join10, resolve as resolve7 } from "path";
+import { readFile as readFile7 } from "fs/promises";
+import { dirname as dirname8, join as join11, resolve as resolve7 } from "path";
 
 // packages/contract/src/contract.ts
 var WORKING_STAGES = ["claimed", "spec", "build", "review", "approve"];
@@ -1993,6 +1993,176 @@ function formatUsage(snap) {
   const widths = rows[0]?.map((_, i) => Math.max(...rows.map((r) => (r[i] ?? "").length))) ?? [];
   return ["usage", ...rows.map((r) => `  ${r.map((c, i) => c.padEnd(widths[i] ?? 0)).join("  ")}`.trimEnd())];
 }
+// packages/contract/src/backlog.ts
+var isBacklogSlug = (slug) => SLUG_PATTERN.test(slug);
+var OPEN = "- [ ] ";
+var TICKED = ["- [x] ", "- [X] "];
+var SEP = " \u2014 ";
+var TICK_MARK = " \u2192 ";
+var POINTER = /^(brief|epic): factory\/(briefs|epics)\/([^/]*)\.md$/;
+function pointer(part) {
+  const m = POINTER.exec(part.trim());
+  if (m === null)
+    return null;
+  const [, key, dir, slug = ""] = m;
+  if (!isBacklogSlug(slug))
+    return null;
+  if (key === "brief" && dir === "briefs")
+    return { kind: "brief", slug };
+  if (key === "epic" && dir === "epics")
+    return { kind: "epic", slug };
+  return null;
+}
+function parseBacklogLines(text) {
+  const out = [];
+  for (const raw of text.split(`
+`)) {
+    const line = raw.trimEnd();
+    if (!line.startsWith(OPEN))
+      continue;
+    const body = line.slice(OPEN.length).trim();
+    const parts = body.split(SEP);
+    const [title = "", ...rest] = parts;
+    if (rest.length === 0) {
+      out.push({ kind: "text", slug: null, title: body, done: null });
+      continue;
+    }
+    const last = rest[rest.length - 1] ?? "";
+    const ptr = pointer(last);
+    if (ptr === null) {
+      out.push({ kind: "text", slug: null, title: title.trim(), done: rest.join(SEP).trim() });
+      continue;
+    }
+    const done = rest.slice(0, -1).join(SEP).trim();
+    out.push({ kind: ptr.kind, slug: ptr.slug, title: title.trim(), done: done === "" ? null : done });
+  }
+  return out;
+}
+function memberSlugs(text) {
+  try {
+    return parsePlan(text).members.map((m) => m.slug);
+  } catch {
+    return [];
+  }
+}
+function pointedSlugs(text) {
+  const out = { brief: new Set, epic: new Set };
+  for (const l of parseBacklogLines(text)) {
+    if (l.slug === null)
+      continue;
+    if (l.kind === "brief")
+      out.brief.add(l.slug);
+    else if (l.kind === "epic")
+      out.epic.add(l.slug);
+  }
+  for (const raw of text.split(`
+`)) {
+    const line = raw.trimEnd();
+    const tick = TICKED.find((t) => line.startsWith(t));
+    if (tick === undefined)
+      continue;
+    let body = line.slice(tick.length).trim();
+    const mark = body.lastIndexOf(TICK_MARK);
+    if (mark >= 0)
+      body = body.slice(0, mark);
+    const parts = body.split(SEP);
+    if (parts.length < 2)
+      continue;
+    const ptr = pointer(parts[parts.length - 1] ?? "");
+    if (ptr !== null)
+      out[ptr.kind].add(ptr.slug);
+  }
+  return out;
+}
+function docMeta(slug, text) {
+  let title = slug;
+  const abandoned = [];
+  let titled = false;
+  for (const raw of text.split(`
+`)) {
+    const line = raw.trimEnd();
+    if (!titled && line.startsWith("# ")) {
+      const t = line.slice(2).trim();
+      if (t !== "")
+        title = t;
+      titled = true;
+    }
+    if (line.startsWith("- Abandoned: "))
+      abandoned.push(line.slice("- Abandoned: ".length).trim());
+  }
+  let status = null;
+  try {
+    status = statusLine(text);
+  } catch {
+    status = null;
+  }
+  let members = 0;
+  try {
+    members = parsePlan(text).members.length;
+  } catch {
+    members = 0;
+  }
+  return { title, status, abandoned, members };
+}
+var bySlug = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+function buildBacklog(input) {
+  const lines = input.backlog === null ? [] : parseBacklogLines(input.backlog);
+  const pointed = { brief: new Set, epic: new Set };
+  const queued = lines.map((l) => {
+    if (l.kind === "text" || l.slug === null)
+      return { ...l, status: null, members: null, abandoned: [] };
+    if (l.kind === "brief")
+      pointed.brief.add(l.slug);
+    else
+      pointed.epic.add(l.slug);
+    const text = (l.kind === "brief" ? input.briefs : input.plans).get(l.slug);
+    const meta = text === undefined ? null : docMeta(l.slug, text);
+    return {
+      ...l,
+      status: meta?.status ?? null,
+      members: l.kind === "epic" ? meta?.members ?? 0 : null,
+      abandoned: meta?.abandoned ?? []
+    };
+  });
+  const exploring = [];
+  const drafts = (docs, kind, skip) => {
+    for (const slug of [...docs.keys()].sort(bySlug)) {
+      if (!isBacklogSlug(slug) || skip.has(slug))
+        continue;
+      const meta = docMeta(slug, docs.get(slug) ?? "");
+      if (meta.status !== "draft")
+        continue;
+      exploring.push({ kind, slug, title: meta.title, done: null, status: meta.status, members: kind === "epic" ? meta.members : null, abandoned: meta.abandoned });
+    }
+  };
+  drafts(input.briefs, "brief", pointed.brief);
+  drafts(input.plans, "epic", pointed.epic);
+  return { queued, exploring, orphans: orphansOf(input) };
+}
+function orphansOf(input) {
+  const pointed = input.backlog === null ? { brief: new Set, epic: new Set } : pointedSlugs(input.backlog);
+  const held = new Set;
+  for (const [slug, text] of input.plans) {
+    if (!isBacklogSlug(slug) || docMeta(slug, text).status === "abandoned")
+      continue;
+    for (const m of memberSlugs(text))
+      held.add(m);
+  }
+  const out = [];
+  const ready = (docs, kind, skip) => {
+    for (const slug of [...docs.keys()].sort(bySlug)) {
+      if (!isBacklogSlug(slug) || skip.has(slug) || kind === "brief" && held.has(slug))
+        continue;
+      const meta = docMeta(slug, docs.get(slug) ?? "");
+      if (meta.status !== "ready")
+        continue;
+      out.push({ kind, slug, title: meta.title, done: null, status: meta.status, members: kind === "epic" ? meta.members : null, abandoned: meta.abandoned });
+    }
+  };
+  ready(input.briefs, "brief", pointed.brief);
+  ready(input.plans, "epic", pointed.epic);
+  return out;
+}
 // packages/contract/src/manifest.ts
 var SCHEMA2 = "factory/v1";
 var SHA256_HEX = /^[0-9a-f]{64}$/;
@@ -2192,10 +2362,67 @@ async function abandonJob(root, args) {
   return { snap, left };
 }
 
+// packages/cli/src/backlog.ts
+import { lstat as lstat2, readFile as readFile3, readdir as readdir3, realpath as realpath2 } from "fs/promises";
+import { join as join5, sep as sep2 } from "path";
+async function readInside(root, rel) {
+  const path = join5(root, rel);
+  try {
+    if (!(await lstat2(path)).isFile())
+      return null;
+    const [base, real] = await Promise.all([realpath2(root), realpath2(path)]);
+    if (!real.startsWith(base + sep2))
+      return null;
+    return await readFile3(real, "utf8");
+  } catch {
+    return null;
+  }
+}
+async function readDocs(root, dir) {
+  const out = new Map;
+  const entries = await readdir3(join5(root, dir), { withFileTypes: true }).catch(() => []);
+  for (const d of entries) {
+    if (!d.isFile() || !d.name.endsWith(".md"))
+      continue;
+    const slug = d.name.slice(0, -".md".length);
+    if (!isBacklogSlug(slug))
+      continue;
+    const text = await readInside(root, `${dir}/${slug}.md`);
+    if (text !== null)
+      out.set(slug, text);
+  }
+  return out;
+}
+async function readBacklog(root) {
+  const [backlog, briefs, plans] = await Promise.all([readInside(root, "backlog.md"), readDocs(root, "briefs"), readDocs(root, "epics")]);
+  return buildBacklog({ backlog, briefs, plans });
+}
+function itemLines(item) {
+  const head = item.slug === null ? item.kind : `${item.kind} ${item.slug}${item.kind === "epic" ? ` (${item.members ?? 0} members)` : ""}`;
+  const done = item.done === null ? "" : ` \u2014 ${item.done}`;
+  return [`  ${head}: ${item.title}${done}`, ...item.abandoned.map((a) => `    abandoned: ${a}`)];
+}
+function formatBacklog(b) {
+  const out = [];
+  const groups = [
+    ["Queued", b.queued],
+    ["Exploring", b.exploring],
+    ["Orphans", b.orphans]
+  ];
+  for (const [name, items] of groups) {
+    out.push(name);
+    if (items.length === 0)
+      out.push("  (none)");
+    for (const item of items)
+      out.push(...itemLines(item));
+  }
+  return out;
+}
+
 // packages/cli/src/archive.ts
-import { lstat as lstat2, mkdtemp, readFile as readFile3, readdir as readdir3, rm as rm3 } from "fs/promises";
+import { lstat as lstat3, mkdtemp, readFile as readFile4, readdir as readdir4, rm as rm3 } from "fs/promises";
 import { tmpdir } from "os";
-import { join as join5 } from "path";
+import { join as join6 } from "path";
 var ARCHIVE_BRANCH = "factory/archive";
 var ARCHIVE_REF = `refs/heads/${ARCHIVE_BRANCH}`;
 var WHAT = "archive";
@@ -2243,7 +2470,7 @@ async function archivedIds(repo) {
 }
 async function isDir2(path) {
   try {
-    return (await lstat2(path)).isDirectory();
+    return (await lstat3(path)).isDirectory();
   } catch (e) {
     if (isNotFound2(e))
       return false;
@@ -2252,7 +2479,7 @@ async function isDir2(path) {
 }
 async function exists2(path) {
   try {
-    await lstat2(path);
+    await lstat3(path);
     return true;
   } catch (e) {
     if (isNotFound2(e))
@@ -2263,7 +2490,7 @@ async function exists2(path) {
 async function legacySnapshot(dir) {
   let raw;
   try {
-    raw = JSON.parse(await readFile3(join5(dir, "job.json"), "utf8"));
+    raw = JSON.parse(await readFile4(join6(dir, "job.json"), "utf8"));
   } catch {
     return null;
   }
@@ -2275,14 +2502,14 @@ async function legacySnapshot(dir) {
 async function readLocalJob(root, id) {
   if (!isJobId(id))
     throw new Error(`job id '${id}' must match ^\\d{3}-[a-z0-9-]+$`);
-  const dir = join5(root, "jobs", id);
+  const dir = join6(root, "jobs", id);
   if (!await isDir2(dir)) {
     if (await exists2(dir))
       throw new Error(`${id}: not a directory (a symlinked job dir is never followed); not archived`);
     throw new Error(`${id}: no such job`);
   }
   const log = await readLog(root, id);
-  if (log.length === 0 && await exists2(join5(dir, "events.jsonl")))
+  if (log.length === 0 && await exists2(join6(dir, "events.jsonl")))
     throw new Error(`${id}: events.jsonl is empty; not archived`);
   if (log.length === 0) {
     const snap = await legacySnapshot(dir);
@@ -2308,7 +2535,7 @@ function skipTop(name, isDirectory, legacy) {
   return name === "job.json" && !legacy || name === "job.json.tmp";
 }
 async function buildTree(repo, dir, top, legacy, env) {
-  const entries = await readdir3(dir, { withFileTypes: true });
+  const entries = await readdir4(dir, { withFileTypes: true });
   const files = [];
   const tree = [];
   for (const e of entries) {
@@ -2317,13 +2544,13 @@ async function buildTree(repo, dir, top, legacy, env) {
     if (e.isFile())
       files.push(e.name);
     else if (e.isDirectory()) {
-      const sha = await buildTree(repo, join5(dir, e.name), false, legacy, env);
+      const sha = await buildTree(repo, join6(dir, e.name), false, legacy, env);
       if (sha !== null)
         tree.push({ mode: "040000", type: "tree", sha, name: e.name });
     }
   }
   if (files.length > 0) {
-    const shas = (await git2(repo, ["hash-object", "-w", "--no-filters", "--", ...files.map((f) => join5(dir, f))], { env })).out.split(`
+    const shas = (await git2(repo, ["hash-object", "-w", "--no-filters", "--", ...files.map((f) => join6(dir, f))], { env })).out.split(`
 `);
     if (shas.length !== files.length)
       throw new Error(`${WHAT}: git hash-object returned ${shas.length} ids for ${files.length} files`);
@@ -2346,7 +2573,7 @@ function alternate(path) {
 }
 async function scratchTree(repo, job) {
   const objects = (await git2(repo, ["rev-parse", "--path-format=absolute", "--git-path", "objects"])).out;
-  const scratch = await mkdtemp(join5(tmpdir(), "factory-archive-"));
+  const scratch = await mkdtemp(join6(tmpdir(), "factory-archive-"));
   try {
     return await buildTree(repo, job.dir, true, job.legacy, { GIT_OBJECT_DIRECTORY: scratch, GIT_ALTERNATE_OBJECT_DIRECTORIES: alternate(objects) });
   } finally {
@@ -2442,7 +2669,7 @@ async function archiveJob(repo, job, force) {
 }
 async function localJobIds(root) {
   try {
-    return (await readdir3(join5(root, "jobs"), { withFileTypes: true })).filter((d) => d.isDirectory() && isJobId(d.name)).map((d) => d.name).sort();
+    return (await readdir4(join6(root, "jobs"), { withFileTypes: true })).filter((d) => d.isDirectory() && isJobId(d.name)).map((d) => d.name).sort();
   } catch (e) {
     if (isNotFound2(e))
       return [];
@@ -2452,7 +2679,7 @@ async function localJobIds(root) {
 var EPICS_DIR = "epics";
 async function readLocalEpic(root, slug) {
   checkEpicSlug(slug);
-  const dir = join5(root, "jobs", "epics", slug);
+  const dir = join6(root, "jobs", "epics", slug);
   if (!await isDir2(dir)) {
     if (await exists2(dir))
       throw new Error(`epic ${slug}: not a directory (a symlinked epic dir is never followed); not archived`);
@@ -2481,8 +2708,8 @@ async function readLocalEpic(root, slug) {
     landedSha,
     endedAt,
     files: [
-      { name: "events.jsonl", path: join5(dir, "events.jsonl") },
-      { name: "plan.md", path: join5(root, "epics", `${slug}.md`) }
+      { name: "events.jsonl", path: join6(dir, "events.jsonl") },
+      { name: "plan.md", path: join6(root, "epics", `${slug}.md`) }
     ]
   };
 }
@@ -2491,7 +2718,7 @@ async function checkEpicFiles(epic) {
   for (const f of epic.files) {
     let st;
     try {
-      st = await lstat2(f.path);
+      st = await lstat3(f.path);
     } catch (e) {
       if (!isNotFound2(e))
         throw e;
@@ -2512,7 +2739,7 @@ async function filesTree(repo, files, env) {
 }
 async function scratchEpicTree(repo, epic) {
   const objects = (await git2(repo, ["rev-parse", "--path-format=absolute", "--git-path", "objects"])).out;
-  const scratch = await mkdtemp(join5(tmpdir(), "factory-archive-"));
+  const scratch = await mkdtemp(join6(tmpdir(), "factory-archive-"));
   try {
     return await filesTree(repo, epic.files, { GIT_OBJECT_DIRECTORY: scratch, GIT_ALTERNATE_OBJECT_DIRECTORIES: alternate(objects) });
   } finally {
@@ -2613,15 +2840,15 @@ async function archiveEpic(repo, epic, force) {
 
 // packages/cli/src/doctor.ts
 import { createHash } from "crypto";
-import { readFile as readFile4, readdir as readdir4 } from "fs/promises";
-import { dirname as dirname4, join as join6, resolve as resolve3 } from "path";
+import { readFile as readFile5, readdir as readdir5 } from "fs/promises";
+import { dirname as dirname4, join as join7, resolve as resolve3 } from "path";
 var firstLine = (e) => (e instanceof Error ? e.message : String(e)).split(`
 `)[0] ?? "";
 var ok = (what) => ({ ok: true, line: `ok    ${what}` });
 var bad = (what, why) => ({ ok: false, line: `FAIL  ${what}: ${why}` });
 async function readText2(path) {
   try {
-    return await readFile4(path, "utf8");
+    return await readFile5(path, "utf8");
   } catch (e) {
     if (isNotFound2(e))
       return null;
@@ -2631,7 +2858,7 @@ async function readText2(path) {
 async function checkConfig(root) {
   let text;
   try {
-    text = await readText2(join6(root, "config.json"));
+    text = await readText2(join7(root, "config.json"));
   } catch (e) {
     return bad("config.json", firstLine(e));
   }
@@ -2653,7 +2880,7 @@ async function checkConfig(root) {
 async function safeRead(repo, rel) {
   const at = await locate(repo, rel);
   try {
-    return await readFile4(at);
+    return await readFile5(at);
   } catch (e) {
     if (isNotFound2(e))
       return null;
@@ -2663,7 +2890,7 @@ async function safeRead(repo, rel) {
 async function checkManaged(root) {
   let text;
   try {
-    text = await readText2(join6(root, "managed.json"));
+    text = await readText2(join7(root, "managed.json"));
   } catch (e) {
     return [bad("managed.json", firstLine(e))];
   }
@@ -2695,7 +2922,7 @@ async function checkManaged(root) {
 async function checkJobNumbers(root) {
   let names;
   try {
-    names = (await readdir4(join6(root, "jobs"), { withFileTypes: true })).filter((d) => d.isDirectory() && isJobId(d.name)).map((d) => d.name);
+    names = (await readdir5(join7(root, "jobs"), { withFileTypes: true })).filter((d) => d.isDirectory() && isJobId(d.name)).map((d) => d.name);
   } catch (e) {
     if (isNotFound2(e))
       return [];
@@ -2711,7 +2938,7 @@ async function checkJobNumbers(root) {
 async function checkPlans(root) {
   let entries;
   try {
-    entries = (await readdir4(join6(root, "epics"), { withFileTypes: true })).filter((d) => d.name.endsWith(".md")).sort((a, b) => a.name < b.name ? -1 : 1);
+    entries = (await readdir5(join7(root, "epics"), { withFileTypes: true })).filter((d) => d.name.endsWith(".md")).sort((a, b) => a.name < b.name ? -1 : 1);
   } catch (e) {
     if (isNotFound2(e))
       return [];
@@ -2727,7 +2954,7 @@ async function checkPlans(root) {
     const slug = e.name.slice(0, -".md".length);
     let plan;
     try {
-      plan = parsePlan(await readFile4(join6(root, "epics", e.name), "utf8"));
+      plan = parsePlan(await readFile5(join7(root, "epics", e.name), "utf8"));
     } catch (err) {
       out.push(bad(rel, firstLine(err)));
       continue;
@@ -2766,17 +2993,17 @@ async function doctor(root) {
 }
 
 // packages/cli/src/epic.ts
-import { lstat as lstat3 } from "fs/promises";
-import { dirname as dirname6, join as join8, relative as relative3, resolve as resolve5 } from "path";
+import { lstat as lstat4 } from "fs/promises";
+import { dirname as dirname6, join as join9, relative as relative3, resolve as resolve5 } from "path";
 
 // packages/cli/src/usage-claude.ts
-import { readFile as readFile5, readdir as readdir5, stat as stat4 } from "fs/promises";
+import { readFile as readFile6, readdir as readdir6, stat as stat4 } from "fs/promises";
 import { homedir } from "os";
-import { basename as basename2, dirname as dirname5, join as join7, resolve as resolve4 } from "path";
+import { basename as basename2, dirname as dirname5, join as join8, resolve as resolve4 } from "path";
 function transcriptRoot(env = process.env) {
   const config = env.CLAUDE_CONFIG_DIR;
-  const base = config !== undefined && config !== "" ? config : join7(env.HOME !== undefined && env.HOME !== "" ? env.HOME : homedir(), ".claude");
-  return join7(base, "projects");
+  const base = config !== undefined && config !== "" ? config : join8(env.HOME !== undefined && env.HOME !== "" ? env.HOME : homedir(), ".claude");
+  return join8(base, "projects");
 }
 var projectFolder = (dir) => resolve4(dir).replace(/[^A-Za-z0-9]/g, "-");
 var isRecord5 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -2867,7 +3094,7 @@ async function isFile(path) {
 }
 async function dirsIn(path) {
   try {
-    return (await readdir5(path, { withFileTypes: true })).filter((d) => d.isDirectory()).map((d) => d.name).sort();
+    return (await readdir6(path, { withFileTypes: true })).filter((d) => d.isDirectory()).map((d) => d.name).sort();
   } catch (e) {
     if (isNotFound2(e))
       return [];
@@ -2881,8 +3108,8 @@ async function findAgentTranscript(root, repo, agentId) {
   const all = await dirsIn(root);
   const order = [...all.filter((p) => p === preferred), ...all.filter((p) => p !== preferred)];
   for (const project of order) {
-    for (const session of await dirsIn(join7(root, project))) {
-      const path = join7(root, project, session, "subagents", `agent-${agentId}.jsonl`);
+    for (const session of await dirsIn(join8(root, project))) {
+      const path = join8(root, project, session, "subagents", `agent-${agentId}.jsonl`);
       if (await isFile(path))
         return path;
     }
@@ -2891,11 +3118,11 @@ async function findAgentTranscript(root, repo, agentId) {
 }
 var sessionTranscript = (agentTranscript) => {
   const sessionDir = dirname5(dirname5(agentTranscript));
-  return join7(dirname5(sessionDir), `${basename2(sessionDir)}.jsonl`);
+  return join8(dirname5(sessionDir), `${basename2(sessionDir)}.jsonl`);
 };
 async function readText3(path) {
   try {
-    return await readFile5(path, "utf8");
+    return await readFile6(path, "utf8");
   } catch (e) {
     if (isNotFound2(e))
       return null;
@@ -2964,7 +3191,7 @@ var usageReader = (io) => claudeUsageReader({ repo: dirname6(resolve5(io.root)),
 var WORKING2 = ["claimed", "spec", "build", "review", "approve"];
 async function pathExists(path) {
   try {
-    await lstat3(path);
+    await lstat4(path);
     return true;
   } catch (e) {
     if (isNotFound2(e))
@@ -2976,7 +3203,7 @@ async function sameCommit(repo, a, b) {
   const [x, y] = await Promise.all([a, b].map((r) => runGit(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${r}^{commit}`], { what: "epic start" })));
   return x !== undefined && y !== undefined && x.code === 0 && y.code === 0 && x.out === y.out;
 }
-var worktreeOf = (repo, root, slug) => relative3(repo, join8(resolve5(root), ".worktrees", `epic-${slug}`));
+var worktreeOf = (repo, root, slug) => relative3(repo, join9(resolve5(root), ".worktrees", `epic-${slug}`));
 async function runEpic(rest, io, config) {
   const [sub, ...args] = rest;
   switch (sub) {
@@ -3011,11 +3238,11 @@ async function start(args, io, config) {
   const setup = async () => {
     if (await branchExists(repo, branch))
       throw new Error(`epic start ${slug}: branch ${branch} already exists`);
-    if (await pathExists(join8(repo, worktree)))
+    if (await pathExists(join9(repo, worktree)))
       throw new Error(`epic start ${slug}: ${worktree} already exists`);
     const cleanup = async (deleteIt) => {
       const left = [];
-      if (await isDir(join8(repo, worktree))) {
+      if (await isDir(join9(repo, worktree))) {
         const w = await removeWorktree(repo, worktree);
         if (w !== null)
           left.push(`worktree ${worktree} (${w})`);
@@ -3153,7 +3380,7 @@ async function abandon(args, io) {
   const worktree = worktreeOf(repo, io.root, a.slug);
   const branch = epicBranch(a.slug);
   let worktreeLeft = false;
-  if (await isDir(join8(repo, worktree))) {
+  if (await isDir(join9(repo, worktree))) {
     const why = await removeWorktree(repo, worktree);
     if (why !== null) {
       worktreeLeft = true;
@@ -3176,8 +3403,8 @@ async function abandon(args, io) {
 }
 
 // packages/cli/src/prune.ts
-import { lstat as lstat4, mkdir as mkdir4, rm as rm4 } from "fs/promises";
-import { dirname as dirname7, join as join9, resolve as resolve6 } from "path";
+import { lstat as lstat5, mkdir as mkdir4, rm as rm4 } from "fs/promises";
+import { dirname as dirname7, join as join10, resolve as resolve6 } from "path";
 var LOCK = ".events.lock";
 var IN_FLIGHT = `an event is in flight (${LOCK})`;
 var isSystemError = (e) => typeof e === "object" && e !== null && ("code" in e);
@@ -3185,7 +3412,7 @@ var lineOf = (e) => (e instanceof Error ? e.message : String(e)).split(`
 `)[0] ?? "";
 async function exists3(path) {
   try {
-    await lstat4(path);
+    await lstat5(path);
     return true;
   } catch (e) {
     if (isNotFound2(e))
@@ -3198,7 +3425,7 @@ function epicFacts(io, repo) {
   const read = async (slug) => {
     if (!isEpicSlug(slug))
       return null;
-    if (await exists3(join9(io.root, "jobs", "epics", slug))) {
+    if (await exists3(join10(io.root, "jobs", "epics", slug))) {
       try {
         const epic = await readLocalEpic(io.root, slug);
         return { state: epic.state, endedAt: epic.endedAt };
@@ -3224,7 +3451,7 @@ function epicFacts(io, repo) {
   };
 }
 async function check(io, id, trees, hours, now, facts) {
-  if (await exists3(join9(io.root, "jobs", id, LOCK)))
+  if (await exists3(join10(io.root, "jobs", id, LOCK)))
     return { kind: "keep", reason: IN_FLIGHT };
   let job;
   try {
@@ -3253,7 +3480,7 @@ async function check(io, id, trees, hours, now, facts) {
   return { kind: "candidate", job, tree };
 }
 async function compareAndRemove(dir, same) {
-  const lock = join9(dir, LOCK);
+  const lock = join10(dir, LOCK);
   try {
     await mkdir4(lock);
   } catch (e) {
@@ -3276,7 +3503,7 @@ async function compareAndRemove(dir, same) {
   return { kind: "prune" };
 }
 async function checkEpic(io, slug, trees, hours, now) {
-  if (await exists3(join9(io.root, "jobs", "epics", slug, LOCK)))
+  if (await exists3(join10(io.root, "jobs", "epics", slug, LOCK)))
     return { kind: "keep", reason: IN_FLIGHT };
   let epic;
   try {
@@ -3354,8 +3581,9 @@ var USAGE = {
   abandon: 'usage: abandon <id> "<reason>" [--force] [--delete-branch]',
   archive: "usage: archive <id> | --all [--force]",
   prune: "usage: prune",
+  backlog: "usage: backlog",
   ...EPIC_USAGE,
-  all: "usage: claim <slug> [k=v \u2026] | event <id> <type> [k=v \u2026] | rebuild <id>|--all | show <id>"
+  all: "usage: claim <slug> [k=v \u2026] | event <id> <type> [k=v \u2026] | rebuild <id>|--all | show <id> | backlog"
 };
 async function dispatchCore(argv, io, usage = USAGE.all) {
   const [cmd, ...rest] = argv;
@@ -3365,7 +3593,14 @@ async function dispatchCore(argv, io, usage = USAGE.all) {
       io.stdout(f.line);
     return findings.every((f) => f.ok) ? 0 : 1;
   }
-  const config = parseConfig(JSON.parse(await readFile6(join10(io.root, "config.json"), "utf8")));
+  if (cmd === "backlog") {
+    if (rest.length > 0)
+      throw new Error(USAGE.backlog);
+    for (const line of formatBacklog(await readBacklog(io.root)))
+      io.stdout(line);
+    return 0;
+  }
+  const config = parseConfig(JSON.parse(await readFile7(join11(io.root, "config.json"), "utf8")));
   switch (cmd) {
     case "claim": {
       const [slug, ...kv] = rest;
