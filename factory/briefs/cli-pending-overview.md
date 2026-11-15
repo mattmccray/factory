@@ -1,6 +1,7 @@
 # A CLI command that lists the work not started yet
 
-- Status: ready
+- Status: done
+- Job: 095-cli-backlog-overview (merged b6404d3, 2026-11-14)
 - Sources: the explore request of 2026-11-14; `packages/andon-service/src/backlog.ts` (Andon's backlog parser); briefs `andon-backlog-service`, `andon-backlog-ui`
 - Date: 2026-11-14
 
