@@ -10,7 +10,7 @@
 //   GET /projects/<pid>/settled          → { jobs, epics }, the project's settled jobs and epics only (errors as for board)
 //   GET /projects/<pid>/jobs/<id>/docs   → { files: [{ path, text }] }, that job's markdown in reading order
 //   GET /projects/<pid>/epics/<slug>/docs → { files: [{ path, text }] }, the epic's plan, then its member briefs in plan order
-//   GET /projects/<pid>/backlog          → { queued, exploring }, the backlog's open lines and the draft briefs and plans (backlog.ts)
+//   GET /projects/<pid>/backlog          → { queued, exploring }, the backlog's open lines and the draft briefs and plans (@factory/contract's parser)
 //   GET /projects/<pid>/briefs/<slug>    → { path, text }, `briefs/<slug>.md`
 //   GET /projects/<pid>/plans/<slug>     → { path, text }, `epics/<slug>.md`
 //   GET /events                          → text/event-stream of `projects`, `release`, `board`, `backlog`, and `error` events
@@ -73,16 +73,14 @@ import type { FSWatcher } from 'node:fs';
 import { lstat, mkdir, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
-import { isEpicSlug, isMachineName, machineName, parseConfig, parsePlan, readPeers, readRegistry } from '@factory/contract';
-import type { Config } from '@factory/contract';
+import { buildBacklog, isBacklogSlug, isEpicSlug, isMachineName, machineName, parseConfig, parsePlan, readPeers, readRegistry } from '@factory/contract';
+import type { Backlog, Config } from '@factory/contract';
 import { EMPTY_ARCHIVE, archiveTip, gitCommonDir, projectArchivedEpic, readArchive, spawnGit } from './archive';
 import type { ArchiveCache, GitRunner } from './archive';
 import { SOURCE_VERSION_FILE, readInstalled, readRelease, readTemplatesVersion, releaseState } from './release';
 import type { ProjectRelease, ReleaseInfo } from './release';
 import { readRepositories, sameRepositories } from './repositories';
 import type { Repository } from './repositories';
-import { buildBacklog, isBacklogSlug } from './backlog';
-import type { Backlog } from './backlog';
 import { MAX_DELAY_MS, nextSettle, partition, summarize } from './settled';
 import { createFollower, isPid } from './peers';
 import type { Follower, Form, MachineEntry, ReconnectTimers, Transport } from './peers';
@@ -306,11 +304,13 @@ async function readDocs(p: Project, dir: 'briefs' | 'epics'): Promise<Map<string
   return out;
 }
 
-// The project's backlog: `backlog.md`'s open lines and the draft briefs and plans (backlog.ts).
-// Read per request from fixed paths only; a missing or unreadable file is no file, never an error.
-async function backlogOf(p: Project): Promise<Backlog> {
+// The project's backlog: `backlog.md`'s open lines and the draft briefs and plans (the shared
+// parser in `@factory/contract`). Read per request from fixed paths only; a missing or unreadable
+// file is no file, never an error. Only `{ queued, exploring }`: the parser's orphans are the CLI's.
+async function backlogOf(p: Project): Promise<Pick<Backlog, 'queued' | 'exploring'>> {
   const [backlog, briefs, plans] = await Promise.all([readInside(p, 'backlog.md'), readDocs(p, 'briefs'), readDocs(p, 'epics')]);
-  return buildBacklog({ backlog, briefs, plans });
+  const { queued, exploring } = buildBacklog({ backlog, briefs, plans });
+  return { queued, exploring };
 }
 
 async function backlogCounts(p: Project): Promise<BacklogCounts> {

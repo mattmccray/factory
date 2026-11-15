@@ -1,6 +1,7 @@
-// The backlog parser (job 066): open lines, pointers, briefs' and plans' facts, and explorations.
+// The backlog parser (job 066, moved from the Andon service in job 095): open lines, pointers,
+// briefs' and plans' facts, explorations, and orphans.
 import { describe, expect, test } from 'bun:test';
-import { buildBacklog, docMeta, isBacklogSlug, parseBacklogLines } from './backlog';
+import { buildBacklog, docMeta, isBacklogSlug, parseBacklogLines, pointedSlugs } from './backlog';
 
 const BACKLOG = [
   '# Factory backlog',
@@ -117,7 +118,99 @@ describe('buildBacklog', () => {
   });
 
   test('nothing at all is empty', () => {
-    expect(buildBacklog({ backlog: null, briefs: new Map(), plans: new Map() })).toEqual({ queued: [], exploring: [] });
+    expect(buildBacklog({ backlog: null, briefs: new Map(), plans: new Map() })).toEqual({ queued: [], exploring: [], orphans: [] });
+  });
+});
+
+describe('pointedSlugs', () => {
+  test('open and ticked lines alike; a tick marker after the pointer is ignored; malformed pointers point at nothing', () => {
+    const text = [
+      '- [ ] Open — d — brief: factory/briefs/open-one.md',
+      '- [x] Ticked — d — brief: factory/briefs/ticked-one.md → 012-ticked-one',
+      '- [X] Capital — d — epic: factory/epics/ticked-epic.md → epic ticked-epic',
+      '- [x] Bare tick — brief: factory/briefs/bare-tick.md',
+      '- [x] Bad — d — brief: factory/briefs/Bad_Slug.md → 013-x',
+      '- [x] Mismatch — d — epic: factory/briefs/nope.md',
+      '  - [x] indented — d — brief: factory/briefs/indented.md',
+      '* [x] other — d — brief: factory/briefs/other.md',
+      'prose — brief: factory/briefs/prose.md',
+    ].join('\n');
+    const p = pointedSlugs(text);
+    expect([...p.brief].sort()).toEqual(['bare-tick', 'open-one', 'ticked-one']);
+    expect([...p.epic]).toEqual(['ticked-epic']);
+  });
+});
+
+describe('orphans', () => {
+  const brief = (title: string, status: string, extra = ''): string => `# ${title}\n\n- Status: ${status}\n${extra}`;
+  const plan = (title: string, status: string, members: string[]): string => `# ${title}\n\n- Status: ${status}\n\n## Members\n${members.map((m) => `- \`${m}\``).join('\n')}\n`;
+  const backlog = [
+    '- [ ] Open brief — d — brief: factory/briefs/open-ready.md',
+    '- [x] Ticked brief — d — brief: factory/briefs/ticked-ready.md → 020-ticked-ready',
+    '- [ ] Open epic — d — epic: factory/epics/open-plan.md',
+    '- [x] Ticked epic — d — epic: factory/epics/ticked-plan.md → epic ticked-plan',
+    '- [ ] Free text — whatever',
+  ].join('\n');
+  const briefs = new Map([
+    ['abandoned-alone', brief('Abandoned alone', 'ready', '- Abandoned: 2026-11-01: out of rounds\n- Abandoned: 2026-11-03: again\n')],
+    ['lonely-ready', brief('Lonely ready', 'ready')],
+    ['open-ready', brief('Open ready', 'ready')],
+    ['ticked-ready', brief('Ticked ready', 'ready')],
+    ['member-of-draft', brief('Member of draft', 'ready')],
+    ['member-of-ready', brief('Member of ready', 'ready')],
+    ['member-of-open', brief('Member of open', 'ready')],
+    ['member-of-abandoned', brief('Member of abandoned', 'ready')],
+    ['member-of-nostatus', brief('Member of no status', 'ready')],
+    ['draft-brief', brief('Draft brief', 'draft')],
+    ['done-brief', brief('Done brief', 'done')],
+    ['abandoned-brief', brief('Abandoned brief', 'abandoned')],
+    ['no-status', '# No status\n'],
+    ['Bad_Slug', brief('Bad slug', 'ready')],
+  ]);
+  const plans = new Map([
+    ['draft-plan', plan('Draft plan', 'draft', ['member-of-draft'])],
+    ['ready-plan', plan('Ready plan', 'ready', ['member-of-ready', 'gone'])],
+    ['open-plan', plan('Open plan', 'ready', ['member-of-open'])],
+    ['ticked-plan', plan('Ticked plan', 'ready', [])],
+    ['dead-plan', plan('Dead plan', 'abandoned', ['member-of-abandoned'])],
+    ['loose-plan', `# Loose plan\n\n## Members\n- \`member-of-nostatus\`\n`],
+    ['done-plan', plan('Done plan', 'done', ['x'])],
+  ]);
+
+  test('exactly the ready briefs and plans no line points at and (a brief) no live plan holds, briefs before plans, in slug order', () => {
+    const { orphans } = buildBacklog({ backlog, briefs, plans });
+    expect(orphans).toEqual([
+      { kind: 'brief', slug: 'abandoned-alone', title: 'Abandoned alone', done: null, status: 'ready', members: null, abandoned: ['2026-11-01: out of rounds', '2026-11-03: again'] },
+      { kind: 'brief', slug: 'lonely-ready', title: 'Lonely ready', done: null, status: 'ready', members: null, abandoned: [] },
+      { kind: 'brief', slug: 'member-of-abandoned', title: 'Member of abandoned', done: null, status: 'ready', members: null, abandoned: [] },
+      { kind: 'epic', slug: 'ready-plan', title: 'Ready plan', done: null, status: 'ready', members: 2, abandoned: [] },
+    ]);
+  });
+
+  test('queued and exploring are unchanged by orphan detection', () => {
+    const before = buildBacklog({ backlog, briefs, plans });
+    expect(before.queued.map((q) => q.slug)).toEqual(['open-ready', 'open-plan', null]);
+    expect(before.exploring.map((e) => e.slug)).toEqual(['draft-brief', 'draft-plan']);
+  });
+
+  test('with no backlog.md, every ready brief and plan outside a live plan is an orphan', () => {
+    const { orphans } = buildBacklog({ backlog: null, briefs, plans });
+    expect(orphans.map((o) => `${o.kind}:${o.slug}`)).toEqual([
+      'brief:abandoned-alone',
+      'brief:lonely-ready',
+      'brief:member-of-abandoned',
+      'brief:open-ready',
+      'brief:ticked-ready',
+      'epic:open-plan',
+      'epic:ready-plan',
+      'epic:ticked-plan',
+    ]);
+  });
+
+  test('odd plan text never throws and counts as no members', () => {
+    const odd = new Map([['odd', '\u0000- Status: ready\n## Members\n- `Bad`\n- nope']]);
+    expect(() => buildBacklog({ backlog: '- [x] \u0000', briefs: new Map([['lonely', brief('L', 'ready')]]), plans: odd })).not.toThrow();
+    expect(buildBacklog({ backlog: null, briefs: new Map([['bad', brief('B', 'ready')]]), plans: new Map([['p', plan('P', 'draft', ['bad'])]]) }).orphans).toEqual([]);
   });
 });
 

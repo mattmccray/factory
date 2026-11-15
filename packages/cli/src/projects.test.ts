@@ -269,7 +269,8 @@ describe('usage (AC6)', () => {
 
   test('the usage line, and the top-level lines are unchanged', () => {
     expect(USAGE.projects).toBe('usage: projects [prune [--dry-run] | remove <path>]');
-    expect(USAGE.all).toBe('usage: claim <slug> [k=v …] | event <id> <type> [k=v …] | rebuild <id>|--all | show <id>');
+    // ` | backlog` comes from 095-cli-backlog-overview.
+    expect(USAGE.all).toBe('usage: claim <slug> [k=v …] | event <id> <type> [k=v …] | rebuild <id>|--all | show <id> | backlog');
     // `projects` is not on the top-level line; ` | --version` comes from 060-cli-global-install.
     expect(USAGE.source).toBe(`${USAGE.all} | doctor | init [--force] | upgrade [--force] [--commit] | --version`);
   });

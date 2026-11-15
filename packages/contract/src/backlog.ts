@@ -1,10 +1,15 @@
-// The backlog and explorations (docs/contract/v1.md "Andon service", "Backlog in the service"): a
-// pure, tolerant parser over the text of a project's `factory/backlog.md` and of its briefs and
-// plans. It never throws and never reads a file; the service hands it the texts it read.
+// The backlog, explorations, and orphans (docs/contract/v1.md "Backlog in the service", and the
+// CLI's `backlog`): a pure, tolerant parser over the text of a project's `factory/backlog.md` and
+// of its briefs and plans. It never throws and never reads a file; the caller (the Andon service,
+// the CLI) hands it the texts it read.
 //   queued:    the open `- [ ] …` lines of backlog.md, in file order
 //   exploring: every draft brief and draft plan that no open line points at, in slug order,
 //              briefs before plans
-import { SLUG_PATTERN, parsePlan, statusLine } from '@factory/contract';
+//   orphans:   every ready brief and ready plan that no line, open or ticked, points at and (a
+//              brief) that no plan holds as a member unless that plan is abandoned; in slug
+//              order, briefs before plans (the CLI's only; the service sends queued and exploring)
+import { SLUG_PATTERN } from './contract';
+import { parsePlan, statusLine } from './epic';
 
 export type BacklogKind = 'brief' | 'epic' | 'text';
 
@@ -22,6 +27,7 @@ export interface BacklogItem {
 export interface Backlog {
   queued: BacklogItem[];
   exploring: BacklogItem[];
+  orphans: BacklogItem[];
 }
 
 /** What the service read: backlog.md's text (null: none), and each brief's and plan's text by slug. */
@@ -43,7 +49,9 @@ export interface DocMeta {
 export const isBacklogSlug = (slug: string): boolean => SLUG_PATTERN.test(slug);
 
 const OPEN = '- [ ] ';
+const TICKED = ['- [x] ', '- [X] '];
 const SEP = ' — ';
+const TICK_MARK = ' → '; // a ticked line's ` → <id>` or ` → epic <slug>`, after its pointer
 const POINTER = /^(brief|epic): factory\/(briefs|epics)\/([^/]*)\.md$/;
 
 /** A parsed open line: its kind, slug, title, and done-text (the file's facts come later). */
@@ -90,6 +98,41 @@ export function parseBacklogLines(text: string): QueuedLine[] {
   return out;
 }
 
+/** A plan's member slugs: the `## Members` items `parsePlan` yields (none when it can't). */
+function memberSlugs(text: string): string[] {
+  try {
+    return parsePlan(text).members.map((m) => m.slug);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The slugs backlog.md's lines point at, open (`- [ ] `) and ticked (`- [x] `, `- [X] `) alike, by
+ * the queued pointer rule. A ticked line's ` → …` marker after its pointer is dropped first.
+ */
+export function pointedSlugs(text: string): { brief: Set<string>; epic: Set<string> } {
+  const out = { brief: new Set<string>(), epic: new Set<string>() };
+  for (const l of parseBacklogLines(text)) {
+    if (l.slug === null) continue;
+    if (l.kind === 'brief') out.brief.add(l.slug);
+    else if (l.kind === 'epic') out.epic.add(l.slug);
+  }
+  for (const raw of text.split('\n')) {
+    const line = raw.trimEnd();
+    const tick = TICKED.find((t) => line.startsWith(t));
+    if (tick === undefined) continue;
+    let body = line.slice(tick.length).trim();
+    const mark = body.lastIndexOf(TICK_MARK);
+    if (mark >= 0) body = body.slice(0, mark);
+    const parts = body.split(SEP);
+    if (parts.length < 2) continue;
+    const ptr = pointer(parts[parts.length - 1] ?? '');
+    if (ptr !== null) out[ptr.kind].add(ptr.slug);
+  }
+  return out;
+}
+
 /** A brief's or plan's facts. `members` counts the `## Members` items `parsePlan` yields (0 if none). */
 export function docMeta(slug: string, text: string): DocMeta {
   let title = slug;
@@ -121,7 +164,7 @@ export function docMeta(slug: string, text: string): DocMeta {
 
 const bySlug = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-/** The backlog's queued lines and explorations from the texts the service read. Never throws. */
+/** The backlog's queued lines, explorations, and orphans from the texts the caller read. Never throws. */
 export function buildBacklog(input: BacklogInput): Backlog {
   const lines = input.backlog === null ? [] : parseBacklogLines(input.backlog);
   const pointed = { brief: new Set<string>(), epic: new Set<string>() };
@@ -150,5 +193,28 @@ export function buildBacklog(input: BacklogInput): Backlog {
   };
   drafts(input.briefs, 'brief', pointed.brief);
   drafts(input.plans, 'epic', pointed.epic);
-  return { queued, exploring };
+  return { queued, exploring, orphans: orphansOf(input) };
+}
+
+// Ready briefs and plans no line points at, open or ticked; a brief also must not be a member of a
+// plan whose status is anything but `abandoned` (no or an unknown status counts as not abandoned).
+function orphansOf(input: BacklogInput): BacklogItem[] {
+  const pointed = input.backlog === null ? { brief: new Set<string>(), epic: new Set<string>() } : pointedSlugs(input.backlog);
+  const held = new Set<string>();
+  for (const [slug, text] of input.plans) {
+    if (!isBacklogSlug(slug) || docMeta(slug, text).status === 'abandoned') continue;
+    for (const m of memberSlugs(text)) held.add(m);
+  }
+  const out: BacklogItem[] = [];
+  const ready = (docs: ReadonlyMap<string, string>, kind: 'brief' | 'epic', skip: Set<string>): void => {
+    for (const slug of [...docs.keys()].sort(bySlug)) {
+      if (!isBacklogSlug(slug) || skip.has(slug) || (kind === 'brief' && held.has(slug))) continue;
+      const meta = docMeta(slug, docs.get(slug) ?? '');
+      if (meta.status !== 'ready') continue;
+      out.push({ kind, slug, title: meta.title, done: null, status: meta.status, members: kind === 'epic' ? meta.members : null, abandoned: meta.abandoned });
+    }
+  };
+  ready(input.briefs, 'brief', pointed.brief);
+  ready(input.plans, 'epic', pointed.epic);
+  return out;
 }

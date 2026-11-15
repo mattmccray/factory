@@ -135,20 +135,21 @@ describe('usage and show (AC3)', () => {
       abandon: 'usage: abandon <id> "<reason>" [--force] [--delete-branch]',
       archive: 'usage: archive <id> | --all [--force]',
       prune: 'usage: prune',
+      backlog: 'usage: backlog',
       epic: 'usage: epic start|event|next|show|abandon <slug> …',
       epicStart: 'usage: epic start <slug> [session=t3code:<environmentId>/<threadId>]',
       epicEvent: 'usage: epic event <slug> <type> [field=value …]',
       epicNext: 'usage: epic next <slug>',
       epicShow: 'usage: epic show <slug>',
       epicAbandon: 'usage: epic abandon <slug> "<reason>" [--force] [--delete-branch]',
-      all: 'usage: claim <slug> [k=v …] | event <id> <type> [k=v …] | rebuild <id>|--all | show <id>',
+      all: 'usage: claim <slug> [k=v …] | event <id> <type> [k=v …] | rebuild <id>|--all | show <id> | backlog',
       init: 'usage: init [--force]',
       upgrade: 'usage: upgrade [--force] [--commit]',
       version: 'usage: --version',
       projects: 'usage: projects [prune [--dry-run] | remove <path>]',
       peers: 'usage: peers add <machine|url> | remove <machine|url> | list',
       service: 'usage: service install [--tailnet]|uninstall|start|stop|restart|status|run',
-      source: 'usage: claim <slug> [k=v …] | event <id> <type> [k=v …] | rebuild <id>|--all | show <id> | doctor | init [--force] | upgrade [--force] [--commit] | --version',
+      source: 'usage: claim <slug> [k=v …] | event <id> <type> [k=v …] | rebuild <id>|--all | show <id> | backlog | doctor | init [--force] | upgrade [--force] [--commit] | --version',
     });
   });
 
