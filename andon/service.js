@@ -788,6 +788,176 @@ function parseLog(text) {
     lines.pop();
   return lines.map((line, i) => parseLine(line, i + 1));
 }
+// packages/contract/src/backlog.ts
+var isBacklogSlug = (slug) => SLUG_PATTERN.test(slug);
+var OPEN = "- [ ] ";
+var TICKED = ["- [x] ", "- [X] "];
+var SEP = " \u2014 ";
+var TICK_MARK = " \u2192 ";
+var POINTER = /^(brief|epic): factory\/(briefs|epics)\/([^/]*)\.md$/;
+function pointer(part) {
+  const m = POINTER.exec(part.trim());
+  if (m === null)
+    return null;
+  const [, key, dir, slug = ""] = m;
+  if (!isBacklogSlug(slug))
+    return null;
+  if (key === "brief" && dir === "briefs")
+    return { kind: "brief", slug };
+  if (key === "epic" && dir === "epics")
+    return { kind: "epic", slug };
+  return null;
+}
+function parseBacklogLines(text) {
+  const out = [];
+  for (const raw of text.split(`
+`)) {
+    const line = raw.trimEnd();
+    if (!line.startsWith(OPEN))
+      continue;
+    const body = line.slice(OPEN.length).trim();
+    const parts = body.split(SEP);
+    const [title = "", ...rest] = parts;
+    if (rest.length === 0) {
+      out.push({ kind: "text", slug: null, title: body, done: null });
+      continue;
+    }
+    const last = rest[rest.length - 1] ?? "";
+    const ptr = pointer(last);
+    if (ptr === null) {
+      out.push({ kind: "text", slug: null, title: title.trim(), done: rest.join(SEP).trim() });
+      continue;
+    }
+    const done = rest.slice(0, -1).join(SEP).trim();
+    out.push({ kind: ptr.kind, slug: ptr.slug, title: title.trim(), done: done === "" ? null : done });
+  }
+  return out;
+}
+function memberSlugs(text) {
+  try {
+    return parsePlan(text).members.map((m) => m.slug);
+  } catch {
+    return [];
+  }
+}
+function pointedSlugs(text) {
+  const out = { brief: new Set, epic: new Set };
+  for (const l of parseBacklogLines(text)) {
+    if (l.slug === null)
+      continue;
+    if (l.kind === "brief")
+      out.brief.add(l.slug);
+    else if (l.kind === "epic")
+      out.epic.add(l.slug);
+  }
+  for (const raw of text.split(`
+`)) {
+    const line = raw.trimEnd();
+    const tick = TICKED.find((t) => line.startsWith(t));
+    if (tick === undefined)
+      continue;
+    let body = line.slice(tick.length).trim();
+    const mark = body.lastIndexOf(TICK_MARK);
+    if (mark >= 0)
+      body = body.slice(0, mark);
+    const parts = body.split(SEP);
+    if (parts.length < 2)
+      continue;
+    const ptr = pointer(parts[parts.length - 1] ?? "");
+    if (ptr !== null)
+      out[ptr.kind].add(ptr.slug);
+  }
+  return out;
+}
+function docMeta(slug, text) {
+  let title = slug;
+  const abandoned = [];
+  let titled = false;
+  for (const raw of text.split(`
+`)) {
+    const line = raw.trimEnd();
+    if (!titled && line.startsWith("# ")) {
+      const t = line.slice(2).trim();
+      if (t !== "")
+        title = t;
+      titled = true;
+    }
+    if (line.startsWith("- Abandoned: "))
+      abandoned.push(line.slice("- Abandoned: ".length).trim());
+  }
+  let status = null;
+  try {
+    status = statusLine(text);
+  } catch {
+    status = null;
+  }
+  let members = 0;
+  try {
+    members = parsePlan(text).members.length;
+  } catch {
+    members = 0;
+  }
+  return { title, status, abandoned, members };
+}
+var bySlug = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+function buildBacklog(input) {
+  const lines = input.backlog === null ? [] : parseBacklogLines(input.backlog);
+  const pointed = { brief: new Set, epic: new Set };
+  const queued = lines.map((l) => {
+    if (l.kind === "text" || l.slug === null)
+      return { ...l, status: null, members: null, abandoned: [] };
+    if (l.kind === "brief")
+      pointed.brief.add(l.slug);
+    else
+      pointed.epic.add(l.slug);
+    const text = (l.kind === "brief" ? input.briefs : input.plans).get(l.slug);
+    const meta = text === undefined ? null : docMeta(l.slug, text);
+    return {
+      ...l,
+      status: meta?.status ?? null,
+      members: l.kind === "epic" ? meta?.members ?? 0 : null,
+      abandoned: meta?.abandoned ?? []
+    };
+  });
+  const exploring = [];
+  const drafts = (docs, kind, skip) => {
+    for (const slug of [...docs.keys()].sort(bySlug)) {
+      if (!isBacklogSlug(slug) || skip.has(slug))
+        continue;
+      const meta = docMeta(slug, docs.get(slug) ?? "");
+      if (meta.status !== "draft")
+        continue;
+      exploring.push({ kind, slug, title: meta.title, done: null, status: meta.status, members: kind === "epic" ? meta.members : null, abandoned: meta.abandoned });
+    }
+  };
+  drafts(input.briefs, "brief", pointed.brief);
+  drafts(input.plans, "epic", pointed.epic);
+  return { queued, exploring, orphans: orphansOf(input) };
+}
+function orphansOf(input) {
+  const pointed = input.backlog === null ? { brief: new Set, epic: new Set } : pointedSlugs(input.backlog);
+  const held = new Set;
+  for (const [slug, text] of input.plans) {
+    if (!isBacklogSlug(slug) || docMeta(slug, text).status === "abandoned")
+      continue;
+    for (const m of memberSlugs(text))
+      held.add(m);
+  }
+  const out = [];
+  const ready = (docs, kind, skip) => {
+    for (const slug of [...docs.keys()].sort(bySlug)) {
+      if (!isBacklogSlug(slug) || skip.has(slug) || kind === "brief" && held.has(slug))
+        continue;
+      const meta = docMeta(slug, docs.get(slug) ?? "");
+      if (meta.status !== "ready")
+        continue;
+      out.push({ kind, slug, title: meta.title, done: null, status: meta.status, members: kind === "epic" ? meta.members : null, abandoned: meta.abandoned });
+    }
+  };
+  ready(input.briefs, "brief", pointed.brief);
+  ready(input.plans, "epic", pointed.epic);
+  return out;
+}
 // packages/contract/src/manifest.ts
 var SCHEMA2 = "factory/v1";
 var SHA256_HEX = /^[0-9a-f]{64}$/;
@@ -1436,115 +1606,6 @@ function sameRepositories(a, b) {
   });
 }
 
-// packages/andon-service/src/backlog.ts
-var isBacklogSlug = (slug) => SLUG_PATTERN.test(slug);
-var OPEN = "- [ ] ";
-var SEP = " \u2014 ";
-var POINTER = /^(brief|epic): factory\/(briefs|epics)\/([^/]*)\.md$/;
-function pointer(part) {
-  const m = POINTER.exec(part.trim());
-  if (m === null)
-    return null;
-  const [, key, dir, slug = ""] = m;
-  if (!isBacklogSlug(slug))
-    return null;
-  if (key === "brief" && dir === "briefs")
-    return { kind: "brief", slug };
-  if (key === "epic" && dir === "epics")
-    return { kind: "epic", slug };
-  return null;
-}
-function parseBacklogLines(text) {
-  const out = [];
-  for (const raw of text.split(`
-`)) {
-    const line = raw.trimEnd();
-    if (!line.startsWith(OPEN))
-      continue;
-    const body = line.slice(OPEN.length).trim();
-    const parts = body.split(SEP);
-    const [title = "", ...rest] = parts;
-    if (rest.length === 0) {
-      out.push({ kind: "text", slug: null, title: body, done: null });
-      continue;
-    }
-    const last = rest[rest.length - 1] ?? "";
-    const ptr = pointer(last);
-    if (ptr === null) {
-      out.push({ kind: "text", slug: null, title: title.trim(), done: rest.join(SEP).trim() });
-      continue;
-    }
-    const done = rest.slice(0, -1).join(SEP).trim();
-    out.push({ kind: ptr.kind, slug: ptr.slug, title: title.trim(), done: done === "" ? null : done });
-  }
-  return out;
-}
-function docMeta(slug, text) {
-  let title = slug;
-  const abandoned = [];
-  let titled = false;
-  for (const raw of text.split(`
-`)) {
-    const line = raw.trimEnd();
-    if (!titled && line.startsWith("# ")) {
-      const t = line.slice(2).trim();
-      if (t !== "")
-        title = t;
-      titled = true;
-    }
-    if (line.startsWith("- Abandoned: "))
-      abandoned.push(line.slice("- Abandoned: ".length).trim());
-  }
-  let status = null;
-  try {
-    status = statusLine(text);
-  } catch {
-    status = null;
-  }
-  let members = 0;
-  try {
-    members = parsePlan(text).members.length;
-  } catch {
-    members = 0;
-  }
-  return { title, status, abandoned, members };
-}
-var bySlug = (a, b) => a < b ? -1 : a > b ? 1 : 0;
-function buildBacklog(input) {
-  const lines = input.backlog === null ? [] : parseBacklogLines(input.backlog);
-  const pointed = { brief: new Set, epic: new Set };
-  const queued = lines.map((l) => {
-    if (l.kind === "text" || l.slug === null)
-      return { ...l, status: null, members: null, abandoned: [] };
-    if (l.kind === "brief")
-      pointed.brief.add(l.slug);
-    else
-      pointed.epic.add(l.slug);
-    const text = (l.kind === "brief" ? input.briefs : input.plans).get(l.slug);
-    const meta = text === undefined ? null : docMeta(l.slug, text);
-    return {
-      ...l,
-      status: meta?.status ?? null,
-      members: l.kind === "epic" ? meta?.members ?? 0 : null,
-      abandoned: meta?.abandoned ?? []
-    };
-  });
-  const exploring = [];
-  const drafts = (docs, kind, skip) => {
-    for (const slug of [...docs.keys()].sort(bySlug)) {
-      if (!isBacklogSlug(slug) || skip.has(slug))
-        continue;
-      const meta = docMeta(slug, docs.get(slug) ?? "");
-      if (meta.status !== "draft")
-        continue;
-      exploring.push({ kind, slug, title: meta.title, done: null, status: meta.status, members: kind === "epic" ? meta.members : null, abandoned: meta.abandoned });
-    }
-  };
-  drafts(input.briefs, "brief", pointed.brief);
-  drafts(input.plans, "epic", pointed.epic);
-  return { queued, exploring };
-}
-
 // packages/andon-service/src/settled.ts
 var HOUR_MS2 = 3600000;
 var MAX_DELAY_MS = 2147483647;
@@ -2152,7 +2213,8 @@ async function readDocs(p, dir) {
 }
 async function backlogOf(p) {
   const [backlog, briefs, plans] = await Promise.all([readInside(p, "backlog.md"), readDocs(p, "briefs"), readDocs(p, "epics")]);
-  return buildBacklog({ backlog, briefs, plans });
+  const { queued, exploring } = buildBacklog({ backlog, briefs, plans });
+  return { queued, exploring };
 }
 async function backlogCounts(p) {
   const b = await backlogOf(p);
