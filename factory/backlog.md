@@ -9,4 +9,4 @@ One feature per line — what "done" looks like, not the history. Add lines with
 
 Lines are in dependency order. Fuzzy ones should go through `/factory explore` first.
 
-- [ ] CLI backlog overview — `factory backlog` prints Queued, Exploring, and Orphans (ready briefs/plans no line points at), plain text, read-only; parser shared via @factory/contract, Andon unchanged — brief: factory/briefs/cli-pending-overview.md
+- [x] CLI backlog overview — `factory backlog` prints Queued, Exploring, and Orphans (ready briefs/plans no line points at), plain text, read-only; parser shared via @factory/contract, Andon unchanged — brief: factory/briefs/cli-pending-overview.md → 095-cli-backlog-overview
