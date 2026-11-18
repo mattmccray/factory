@@ -56,6 +56,7 @@ feature → spec-writer → builder ⇄ [configured reviewers] → approver → 
 | `factory/jobs/<id>/feature.md` — the request, verbatim (generated, for an epic's sync and fix jobs) | you |
 | `factory/jobs/<id>/rework-<k>.md` — a human's rework note, verbatim | you |
 | `factory/jobs/<id>/conflict-<c>.md` — the facts of a merge conflict with `<target>` | you |
+| `factory/jobs/<id>/gate-<g>.md` — a `REWORK` decision.md, copied verbatim: the facts of a red gate at the approver | you |
 | `factory/jobs/<id>/spec.md` | `factory-spec-writer` |
 | `factory/jobs/<id>/build.md` | `factory-builder` |
 | `factory/jobs/<id>/round-<N>/review-<key>.md` | the reviewer for each key in `factory/config.json` `reviewers` |
@@ -321,6 +322,21 @@ line:
 - `APPROVE` → **Merge** (below).
 - `ESCALATE` → board: `job.escalated reason='<one-line reason>'`. Tell the user why, and that
   they can `/factory approve <id>` or `/factory rework <id> "<note>"`.
+- `REWORK` → the gate was red and nothing else is wrong: the job goes back to its own builder,
+  in order:
+  1. Copy decision.md verbatim to `jobs/<id>/gate-<g>.md` (`g` = `gateFailures` in job.json + 1;
+     a missing key counts as 0). Change nothing in it.
+  2. Board: `gate.failed reason='gate red: <the failing command>, back to the builder'`. The CLI
+     moves the job to `build` with a fresh budget (`maxRound` = round + 2) and counts the
+     failure. If the CLI refuses `gate.failed` (the job has already failed the gate twice),
+     board: `job.escalated reason='gate red, gate.failed refused: <its one-line reason>'`, and
+     stop as for `ESCALATE`.
+  3. Resume `builder-<id>` (span `role=builder name=builder-<id> round=<round>`) with
+     `SendMessage` — *"Gate note: <R>/factory/jobs/<id>/gate-<g>.md. Fix the failure, run the
+     gate, add a `## Gate <g>` section to build.md, commit."* If that builder isn't alive in this
+     session, spawn a fresh `factory-builder` named `builder-<id>` with the card plus the note
+     path (everything it needs is in files).
+  4. When it returns, go to step 4 with round `<round> + 1`, then the approver (step 6) again.
 
 ## Merge
 
@@ -520,19 +536,19 @@ Otherwise run `bun factory/cli.ts epic next <slug>` and do exactly what it print
 
 **State lives in files, never in your memory.** After a compaction, on a resume, or whenever
 unsure, re-read `epic show <slug>` (members, their jobs and stages, generated jobs) and each epic
-job's `job.json` (`stage`, `round`, `maxRound`, `decision`, `conflicts`, and its open spans:
+job's `job.json` (`stage`, `round`, `maxRound`, `decision`, `conflicts`, `gateFailures`, and its open spans:
 `timing.agents` entries with `finishedAt` null), and look at which of its files exist. Continue
 each job from what they say: an open span whose file exists → `agent.finished`, then the next
 step; an open span whose agent isn't alive in this session → re-spawn it once with the same
 card, inside that span (**Spawning agents**). When the old builder isn't alive, spawn a fresh
 `factory-builder` named `builder-<id>` with the card plus the newest review round, rework note,
-or conflict note it must address: everything it needs is in files (the rework path).
+conflict note, or gate note it must address: everything it needs is in files (the rework path).
 
 **Status lines name the epic**: `<epic> · <id> review round <N>: <k>/<n> in` (e.g.
 `checkout-flow · 027 review round 1: 3/4 in`).
 
-**A member escalates** (approver `ESCALATE`, budget spent, no file, a merge conflict past its two
-tries, or open questions in its spec at step 1): it goes to `needs-human` exactly as a standalone job does. Log it as **The loop** says,
+**A member escalates** (approver `ESCALATE`, budget spent, no file, a merge conflict or a
+red gate past its two tries, or open questions in its spec at step 1): it goes to `needs-human` exactly as a standalone job does. Log it as **The loop** says,
 tell the user in one line, and keep driving: independent members keep running, and its dependents
 stay unclaimed (`epic next` won't offer them). Never retry, rework, or approve it on your own;
 that is the user's call, in this session.
@@ -1024,7 +1040,7 @@ Finish with what changed, doctor's result, the commit (or why there is none), an
   `needs-human`, and the board shows it), never a question asked only in chat. Any session can then
   answer it with `/factory rework` or `/factory approve`.
 - Agents write only their own file (a reviewer also its `round-<N>/<key>/` supporting files);
-  you write only your job's feature.md, rework notes, and conflict notes (in an epic, every epic
+  you write only your job's feature.md, rework notes, conflict notes, and gate notes (in an epic, every epic
   job's, including the generated sync and fix `feature.md`), backlog edits (each committed at once),
   briefs' bookkeeping lines (`- Job:`, `- Abandoned:`), an epic plan's bookkeeping (`Status:`,
   `- Landed:`, `- Abandoned:`) and dependent drops, and events and epic events through the
