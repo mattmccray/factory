@@ -26,6 +26,8 @@ const fakeBuild: BuildBundle = (_tree, out) => {
   mkdirSync(join(out, 'bin'));
   writeFileSync(join(out, 'bin', 'factory.js'), '#!/usr/bin/env bun\n');
   writeFileSync(join(out, 'package.json'), '{ "name": "factory", "bin": { "factory": "bin/factory.js" } }\n');
+  mkdirSync(join(out, 'managed'));
+  for (const f of ['cli.ts', 'CONTRACT.md', 'TESTING.md', 'UPGRADING.md']) writeFileSync(join(out, 'managed', f), `${f}\n`);
 };
 
 async function put(path: string, text: string): Promise<void> {

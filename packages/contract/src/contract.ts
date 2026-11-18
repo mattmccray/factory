@@ -2,6 +2,7 @@
 // transition rules the CLI enforces before it appends. Dependency-free on purpose (`usage.ts` is
 // part of the contract, and pure).
 import type { Usage } from './usage';
+import { isReleaseVersion } from './upgrading';
 
 export type Stage = 'claimed' | 'spec' | 'build' | 'review' | 'approve' | 'needs-human' | 'merged' | 'abandoned';
 /** The stages a job is worked in: everything but `needs-human` and the terminal `merged` and `abandoned`. */
@@ -16,7 +17,8 @@ export const workingStage = (stage: Stage): WorkingStage | null => WORKING_STAGE
 export const reworkStage = (stoppedFrom: WorkingStage | null): 'spec' | 'build' =>
   stoppedFrom === 'spec' || stoppedFrom === 'claimed' ? 'spec' : 'build';
 export type Role = 'spec-writer' | 'builder' | 'reviewer' | 'approver';
-export type Verdict = 'PASS' | 'CHANGES' | 'APPROVE' | 'ESCALATE';
+// `REWORK` is the approver's: a red gate with nothing else wrong goes back to the builder.
+export type Verdict = 'PASS' | 'CHANGES' | 'APPROVE' | 'ESCALATE' | 'REWORK';
 type EnteredStage = 'spec' | 'build' | 'approve';
 
 interface AgentIdentity {
@@ -57,6 +59,9 @@ export type EventInput =
   | { type: 'merge.failed'; reason: string; orchestrator?: Usage }
   // A merge into the target conflicted: the job goes back to its builder (see CONFLICT_LIMIT).
   | { type: 'merge.conflicted'; reason: string }
+  // The approver's gate run was red and its decision is REWORK: the job goes back to its builder
+  // (see GATE_FAILURE_LIMIT).
+  | { type: 'gate.failed'; reason: string }
   | { type: 'job.merged'; sha: string; orchestrator?: Usage }
   | { type: 'job.abandoned'; reason: string; orchestrator?: Usage };
 
@@ -77,6 +82,7 @@ export interface Config {
   merge?: MergePolicy;
   archive?: ArchivePolicy; // absent: archiving is off
   epic?: EpicPolicy; // absent: maxParallel 3
+  overlayReviewed?: string; // the release (X.Y.Z) whose overlay notes were last reviewed; absent: none reviewed
 }
 
 /** How an epic schedules its members. `maxParallel` absent means `DEFAULT_MAX_PARALLEL`. */
@@ -244,7 +250,7 @@ export function noExtraKeys(obj: Record<string, unknown>, allowed: readonly stri
 
 export function parseConfig(raw: unknown): Config {
   if (!isRecord(raw)) throw new Error('config: must be a JSON object');
-  noExtraKeys(raw, ['schema', 'name', 'reviewers', 'maxRound', 'dashboard', 'gate', 'roles', 'merge', 'archive', 'epic'], 'config');
+  noExtraKeys(raw, ['schema', 'name', 'reviewers', 'maxRound', 'dashboard', 'gate', 'roles', 'merge', 'archive', 'epic', 'overlayReviewed'], 'config');
   if (raw.schema !== SCHEMA) throw new Error(`config: schema must be "${SCHEMA}"`);
   const { reviewers, maxRound, dashboard } = raw;
   if (!Array.isArray(reviewers) || reviewers.length === 0) throw new Error('config: reviewers must be a non-empty array');
@@ -267,7 +273,15 @@ export function parseConfig(raw: unknown): Config {
   if (raw.merge !== undefined) config.merge = parseMerge(raw.merge);
   if (raw.archive !== undefined) config.archive = parseArchive(raw.archive);
   if (raw.epic !== undefined) config.epic = parseEpic(raw.epic);
+  if (raw.overlayReviewed !== undefined) config.overlayReviewed = parseOverlayReviewed(raw.overlayReviewed);
   return config;
+}
+
+// Optional `overlayReviewed`: a release version `X.Y.Z` (no `v`), the form `managed.json`'s
+// `version` uses. The reason never echoes the value, so it stays one line.
+function parseOverlayReviewed(v: unknown): string {
+  if (typeof v !== 'string' || !isReleaseVersion(v)) throw new Error('config: overlayReviewed must be a release version string X.Y.Z (no "v")');
+  return v;
 }
 
 // Optional `epic`: only `maxParallel`, a positive integer (absent: 3).
@@ -490,6 +504,9 @@ export function parseEventInput(
     case 'merge.conflicted':
       allow('reason');
       return { type, reason: str(fields, 'reason') };
+    case 'gate.failed':
+      allow('reason');
+      return { type, reason: str(fields, 'reason') };
     case 'job.merged':
       allow('sha');
       return { type, sha: str(fields, 'sha') };
@@ -510,6 +527,12 @@ export function parseEventInput(
  */
 export const CONFLICT_LIMIT = 2;
 
+/**
+ * How many `gate.failed` events one job may log. The next one is refused, and the orchestrator
+ * logs `job.escalated` instead. Fixed in the contract, not a config key.
+ */
+export const GATE_FAILURE_LIMIT = 2;
+
 interface State {
   stage: Stage | null; // null = no log yet
   round: number;
@@ -518,18 +541,22 @@ interface State {
   finished: Set<string>; // reviewers with a verdict in the current round
   humanApproved: boolean;
   conflicts: number; // merge.conflicted events so far
+  gateFailures: number; // gate.failed events so far
+  approverDecision: Verdict | null; // the last approver verdict since the job last entered a stage
   stoppedFrom: WorkingStage | null; // the working stage the job last left for needs-human
 }
 
 function derive(prior: FactoryEvent[]): State {
-  const s: State = { stage: null, round: 0, maxRound: 0, reviewers: [], finished: new Set(), humanApproved: false, conflicts: 0, stoppedFrom: null };
+  const s: State = { stage: null, round: 0, maxRound: 0, reviewers: [], finished: new Set(), humanApproved: false, conflicts: 0, gateFailures: 0, approverDecision: null, stoppedFrom: null };
   for (const e of prior) {
     switch (e.type) {
       case 'job.claimed': s.stage = 'claimed'; s.maxRound = e.maxRound; break;
-      case 'stage.entered': s.stage = e.stage; break;
+      // A new stage starts with no approver decision: only one written in approve counts there.
+      case 'stage.entered': s.stage = e.stage; s.approverDecision = null; break;
       case 'round.started': s.stage = 'review'; s.round = e.round; s.reviewers = e.reviewers; s.finished = new Set(); break;
       case 'agent.finished':
         if (e.role === 'reviewer' && e.key !== undefined && e.verdict !== undefined && e.round === s.round) s.finished.add(e.key);
+        if (e.role === 'approver' && e.verdict !== undefined) s.approverDecision = e.verdict;
         break;
       case 'job.escalated': s.stoppedFrom = stoppedAt(s.stage); s.stage = 'needs-human'; s.humanApproved = false; break;
       case 'job.reworked': s.stage = reworkStage(s.stoppedFrom); s.stoppedFrom = null; s.maxRound = e.maxRound; s.humanApproved = false; break;
@@ -539,6 +566,8 @@ function derive(prior: FactoryEvent[]): State {
       // Back to build with a two-round budget past the current round; any human approval was of
       // the work before the resolution, so it no longer counts.
       case 'merge.conflicted': s.stage = 'build'; s.maxRound = s.round + 2; s.humanApproved = false; s.conflicts += 1; break;
+      // Back to build like a conflict, with the same two-round budget; the REWORK is spent.
+      case 'gate.failed': s.stage = 'build'; s.maxRound = s.round + 2; s.gateFailures += 1; s.approverDecision = null; break;
       case 'job.merged': s.stage = 'merged'; break;
       case 'job.abandoned': s.stage = 'abandoned'; break;
       default: break;
@@ -605,6 +634,16 @@ export function checkTransition(prior: FactoryEvent[], next: EventInput, opts: T
       if (stage !== 'approve' && !(stage === 'needs-human' && s.humanApproved)) return bad();
       if (s.conflicts >= CONFLICT_LIMIT) {
         fail(`merge.conflicted refused: this job has already conflicted ${s.conflicts} times (the limit is ${CONFLICT_LIMIT}); log merge.failed instead`);
+      }
+      return;
+    case 'gate.failed':
+      // Only from approve, and only on the approver's REWORK since the job entered approve.
+      if (stage !== 'approve') return bad();
+      if (s.approverDecision !== 'REWORK') {
+        fail(`gate.failed needs the approver's decision REWORK in approve (got ${s.approverDecision ?? 'none'})`);
+      }
+      if (s.gateFailures >= GATE_FAILURE_LIMIT) {
+        fail(`gate.failed refused: this job has already failed the gate ${s.gateFailures} times (the limit is ${GATE_FAILURE_LIMIT}); log job.escalated instead`);
       }
       return;
     case 'job.merged':

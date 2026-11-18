@@ -6,10 +6,13 @@
 //   peers add <machine|url> | remove <machine|url> | list   the Andon peers this machine's service follows (peers.ts)
 //   service install [--tailnet]|uninstall|start|stop|restart|status|run   the Andon service as an OS service (service.ts)
 //   --version           print the release and how this CLI runs
+// and `gate` (core.ts) reads the main checkout's factory/config.json, found through git from any
+// worktree, rather than `<cwd>/factory`.
 // `run` is the whole command surface as a testable function; `main.ts` (source) and
 // `release-main.ts` (the release bundle) are the process entries. They differ only in their
 // origin: where `init` and `upgrade` take the installed CLI and contract from, what `--version`
 // says, and which tree `service run` serves.
+import { join } from 'node:path';
 import { bundleTree, sourceTree } from '@factory/andon-service/entry';
 import type { Tree } from '@factory/andon-service/entry';
 import { VERSION } from '@factory/templates';
@@ -17,6 +20,7 @@ import { SOURCE_RELEASE, SOURCE_ROOT } from './bundle';
 import type { ReleaseFiles } from './bundle';
 import { USAGE as CORE_USAGE, dispatchCore, guarded } from './core';
 import type { Io } from './core';
+import { mainCheckoutRoot } from './git';
 import { init, upgrade } from './install';
 import { PEERS_USAGE, peers } from './peers';
 import { PROJECTS_USAGE, projects } from './projects';
@@ -99,6 +103,12 @@ export function run(argv: readonly string[], io: CliIo, origin: Origin = SOURCE_
     if (cmd === 'service') {
       if (io.service === undefined) throw new Error('service: no service host configured');
       return service(rest, await io.service(), serviceTree(origin));
+    }
+    if (cmd === 'gate') {
+      // Run from a job or epic worktree, `<cwd>/factory` is not the project's: the main checkout is.
+      if (rest.length > 0) throw new Error(USAGE.gate);
+      const cwd = io.cwd ?? process.cwd();
+      return dispatchCore(argv, { ...io, root: join(await mainCheckoutRoot(cwd), 'factory'), cwd }, USAGE.source);
     }
     return dispatchCore(argv, io, USAGE.source);
   });

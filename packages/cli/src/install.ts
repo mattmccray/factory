@@ -5,10 +5,10 @@
 import { createHash } from 'node:crypto';
 import { mkdir, open, readFile, realpath, rename, rm, unlink } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
-import { addRoot, parseConfig, parseManifest } from '@factory/contract';
+import { addRoot, isReleaseVersion, parseConfig, parseManifest, parseUpgrading, upgradingNotes } from '@factory/contract';
 import type { Config, Manifest } from '@factory/contract';
 import { VERSION } from '@factory/templates';
-import { buildRelease } from './bundle';
+import { UPGRADING_PATH, buildRelease } from './bundle';
 import type { ReleaseFiles } from './bundle';
 import { commitBlocker, commitPaths } from './git';
 import { isNotFound, locate, protectedReason } from './paths';
@@ -76,13 +76,34 @@ async function doctorFailure(repo: string, opts: InstallOptions): Promise<string
   return null;
 }
 
-/** The config `init` writes when the project has none. `/factory customize` will own this later. */
+/**
+ * The config `init` writes when the project has none. `overlayReviewed` is the installed version:
+ * a fresh install has no overlay notes to review. `/factory customize` owns the overlay after that.
+ */
 export const DEFAULT_CONFIG = {
   schema: 'factory/v1',
   reviewers: ['code'],
   maxRound: 2,
   dashboard: { settleAfterHours: 24 },
+  overlayReviewed: VERSION,
 };
+
+/** The line `upgrade` prints after the overlay notes it printed. */
+export const CUSTOMIZE_LINE = 'run /factory customize to review these overlay notes against this project\'s overlay and test setup';
+
+/**
+ * The overlay notes `upgrade` prints: each section of the new release's `UPGRADING.md` newer than
+ * the old installed version and no newer than the new one, as lines, then `CUSTOMIZE_LINE`; no
+ * lines when there are none. An old version that isn't `X.Y.Z` predates every note, so all count.
+ */
+export function overlayNoteLines(upgrading: string | undefined, oldVersion: string, newVersion: string): string[] {
+  if (upgrading === undefined) return [];
+  const since = isReleaseVersion(oldVersion) ? oldVersion : null;
+  const upTo = isReleaseVersion(newVersion) ? newVersion : null;
+  const notes = upgradingNotes(parseUpgrading(upgrading), since, upTo);
+  if (notes.length === 0) return [];
+  return [...notes.flatMap((n) => ['', ...n.text.split('\n')]), '', CUSTOMIZE_LINE];
+}
 
 /** The runtime-state lines `init` makes sure the project's `.gitignore` carries. */
 export const GITIGNORE_LINES = ['factory/jobs/', 'factory/.lock/', 'factory/.worktrees/'];
@@ -250,7 +271,8 @@ async function register(registry: string, repo: string, stdout: (line: string) =
  * `factory upgrade [--force] [--commit]`. `root` is the project's `factory/` directory. With
  * `commit`, the repo's git state is checked before anything is planned, and after the writes one
  * commit holds exactly the written and deleted paths and `managed.json` (when rewritten). After
- * the writes it prints its summary, then runs the installed doctor (`opts.doctor`), whose lines
+ * the writes it prints its summary and any overlay notes newer than the old version (then a line
+ * naming `/factory customize`), then runs the installed doctor (`opts.doctor`), whose lines
  * follow; a failing doctor exits 1 with the files left written and, with `commit`, no commit.
  */
 export async function upgrade(root: string, opts: InstallOptions): Promise<void> {
@@ -308,6 +330,7 @@ export async function upgrade(root: string, opts: InstallOptions): Promise<void>
   if (rewritten) await writeAtomic(manifestAt, next);
   const summary = `upgraded factory ${old.version} -> ${VERSION}: ${writes.length} written, ${deletes.length} removed`;
   opts.stdout(summary);
+  for (const line of overlayNoteLines(files[UPGRADING_PATH], old.version, VERSION)) opts.stdout(line);
 
   // Doctor, after every upgrade that completed its writes (none written included): the installed
   // CLI that was just written checks the install. A failure exits 1 with no rollback, and no commit.

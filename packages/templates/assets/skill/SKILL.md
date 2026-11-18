@@ -56,6 +56,7 @@ feature → spec-writer → builder ⇄ [configured reviewers] → approver → 
 | `factory/jobs/<id>/feature.md` — the request, verbatim (generated, for an epic's sync and fix jobs) | you |
 | `factory/jobs/<id>/rework-<k>.md` — a human's rework note, verbatim | you |
 | `factory/jobs/<id>/conflict-<c>.md` — the facts of a merge conflict with `<target>` | you |
+| `factory/jobs/<id>/gate-<g>.md` — a `REWORK` decision.md, copied verbatim: the facts of a red gate at the approver | you |
 | `factory/jobs/<id>/spec.md` | `factory-spec-writer` |
 | `factory/jobs/<id>/build.md` | `factory-builder` |
 | `factory/jobs/<id>/round-<N>/review-<key>.md` | the reviewer for each key in `factory/config.json` `reviewers` |
@@ -321,6 +322,21 @@ line:
 - `APPROVE` → **Merge** (below).
 - `ESCALATE` → board: `job.escalated reason='<one-line reason>'`. Tell the user why, and that
   they can `/factory approve <id>` or `/factory rework <id> "<note>"`.
+- `REWORK` → the gate was red and nothing else is wrong: the job goes back to its own builder,
+  in order:
+  1. Copy decision.md verbatim to `jobs/<id>/gate-<g>.md` (`g` = `gateFailures` in job.json + 1;
+     a missing key counts as 0). Change nothing in it.
+  2. Board: `gate.failed reason='gate red: <the failing command>, back to the builder'`. The CLI
+     moves the job to `build` with a fresh budget (`maxRound` = round + 2) and counts the
+     failure. If the CLI refuses `gate.failed` (the job has already failed the gate twice),
+     board: `job.escalated reason='gate red, gate.failed refused: <its one-line reason>'`, and
+     stop as for `ESCALATE`.
+  3. Resume `builder-<id>` (span `role=builder name=builder-<id> round=<round>`) with
+     `SendMessage` — *"Gate note: <R>/factory/jobs/<id>/gate-<g>.md. Fix the failure, run the
+     gate, add a `## Gate <g>` section to build.md, commit."* If that builder isn't alive in this
+     session, spawn a fresh `factory-builder` named `builder-<id>` with the card plus the note
+     path (everything it needs is in files).
+  4. When it returns, go to step 4 with round `<round> + 1`, then the approver (step 6) again.
 
 ## Merge
 
@@ -391,8 +407,12 @@ as `'\''` (as for board values), so `$` and backticks in it are never expanded.
 - **Post-merge check.** If `<target>` had moved past the branch's base, run the gate on `<target>` and
   report the result (don't auto-revert). The gate is `gate` in `<R>/factory/config.json`: its
   shell commands run in order from the repo root, and it is green only when every command
-  exits 0. If `config.json` has no `gate`, no gate is configured: tell the user so instead of
-  running anything, and never invent a command.
+  exits 0. Run it with `bun factory/cli.ts gate` from `<R>`: it holds one of the machine's few
+  gate slots (shared by every project) for the whole run, so it may wait for one first, and it
+  names the failing command when red. Run it the way your harness runs long commands (in the
+  background and waited on, or with no short timeout), never under a short timeout. If
+  `config.json` has no `gate`, no gate is configured (it prints `none configured`): tell the user
+  so, and never invent a command.
 - Then **archive** the job, before bookkeeping: run `bun factory/cli.ts archive <id>` from `<R>`.
   It copies the job's record to the `factory/archive` branch with git plumbing and never touches
   the checkout. If it fails, or says archiving is disabled, report its line to the user in one
@@ -516,19 +536,19 @@ Otherwise run `bun factory/cli.ts epic next <slug>` and do exactly what it print
 
 **State lives in files, never in your memory.** After a compaction, on a resume, or whenever
 unsure, re-read `epic show <slug>` (members, their jobs and stages, generated jobs) and each epic
-job's `job.json` (`stage`, `round`, `maxRound`, `decision`, `conflicts`, and its open spans:
+job's `job.json` (`stage`, `round`, `maxRound`, `decision`, `conflicts`, `gateFailures`, and its open spans:
 `timing.agents` entries with `finishedAt` null), and look at which of its files exist. Continue
 each job from what they say: an open span whose file exists → `agent.finished`, then the next
 step; an open span whose agent isn't alive in this session → re-spawn it once with the same
 card, inside that span (**Spawning agents**). When the old builder isn't alive, spawn a fresh
 `factory-builder` named `builder-<id>` with the card plus the newest review round, rework note,
-or conflict note it must address: everything it needs is in files (the rework path).
+conflict note, or gate note it must address: everything it needs is in files (the rework path).
 
 **Status lines name the epic**: `<epic> · <id> review round <N>: <k>/<n> in` (e.g.
 `checkout-flow · 027 review round 1: 3/4 in`).
 
-**A member escalates** (approver `ESCALATE`, budget spent, no file, a merge conflict past its two
-tries, or open questions in its spec at step 1): it goes to `needs-human` exactly as a standalone job does. Log it as **The loop** says,
+**A member escalates** (approver `ESCALATE`, budget spent, no file, a merge conflict or a
+red gate past its two tries, or open questions in its spec at step 1): it goes to `needs-human` exactly as a standalone job does. Log it as **The loop** says,
 tell the user in one line, and keep driving: independent members keep running, and its dependents
 stay unclaimed (`epic next` won't offer them). Never retry, rework, or approve it on your own;
 that is the user's call, in this session.
@@ -614,8 +634,12 @@ Then **Schedule** (which, while the epic is `landing`, leads back to **Landing**
 When `epic next` prints `land`:
 1. **Catch-up.** If it claimed a sync job, land after that job merges.
 2. **The gate**, in the epic worktree: `gate` in `<R>/factory/config.json`, its commands in order
-   from the epic worktree's root; green only when every command exits 0. With no `gate`
-   configured, say so and go on; never invent a command.
+   from the epic worktree's root; green only when every command exits 0. Run it with
+   `bun <R>/factory/cli.ts gate` from the epic worktree's root (it waits for one of the machine's
+   gate slots, then names the failing command when red), the way your harness runs long commands
+   (in the background and waited on, or with no short timeout), never under a short timeout.
+   With no `gate` configured (it prints `none configured`), say so and go on; never invent a
+   command.
 3. **Red** → claim a **fix job**: `bun factory/cli.ts claim fix-<sha> epic=<slug> kind=fix
    session=…` (`<sha>` the epic branch's short sha; no `brief=`). Write its `feature.md`,
    generated: `Make the gate green on factory/epic/<slug>`, the epic branch's sha, the failing
@@ -730,8 +754,8 @@ idea into a brief, then queues it. Read [explore.md](explore.md) in this skill's
 follow it. It runs entirely in this session with the user; it spawns no agents.
 
 **`/factory customize`** (alias **`/factory init`**) — An interactive interview that tailors
-the project's overlay (`factory/config.json` and `factory/roles/<role>.md`), then runs doctor
-and commits it. Follow **Customize** below. It runs entirely in this session with the user; it
+the project's overlay (`factory/config.json` and `factory/roles/<role>.md`), first walking
+through any unreviewed overlay notes in `factory/UPGRADING.md`, then runs doctor and commits it. Follow **Customize** below. It runs entirely in this session with the user; it
 spawns no agents, claims no job, and never runs the `factory init` or `factory upgrade` installer.
 
 **`/factory next [words]`** — Under the lock, run **the backlog check** (if it stops you,
@@ -887,15 +911,31 @@ only this bookkeeping waits: name it to the user), and:
 
 `/factory customize` (or `/factory init`) writes only `factory/config.json` and
 `factory/roles/<role>.md`, the overlay. It never edits managed files (`.claude/**`,
-`factory/cli.ts`, `factory/CONTRACT.md`, `factory/managed.json`) or runtime state
-(`factory/jobs/`, `factory/.lock/`, `factory/.worktrees/`), and it writes no events.
+`factory/cli.ts`, `factory/CONTRACT.md`, `factory/TESTING.md`, `factory/UPGRADING.md`,
+`factory/managed.json`) or runtime state (`factory/jobs/`, `factory/.lock/`,
+`factory/.worktrees/`), and it writes no events. It never edits the project's test configs or code
+either: a change there is named for the user to queue as its own job, never made.
 
 **Do your homework first.** Read `factory/config.json` and save its exact bytes (you may need to put
 them back), every `factory/roles/*.md`, the contract (`factory/CONTRACT.md`, "`config.json`"
 and "Role overlays"), the project's instructions (`CLAUDE.md` or its equivalent), and how the
-project builds, tests, and checks itself. Run `bun factory/cli.ts doctor` once to see where the
-install stands. List the live jobs (every `factory/jobs/*/job.json` with a stage other than
-`merged`; read-only).
+project builds, tests, and checks itself. Read the testing guide, `factory/TESTING.md`, and the
+overlay notes, `factory/UPGRADING.md` (either may be missing in an older install). Run
+`bun factory/cli.ts doctor` once to see where the install stands; its `overlay notes` line counts
+the unreviewed sections. List the live jobs (every `factory/jobs/*/job.json` with a stage other
+than `merged`; read-only).
+
+**Review the overlay notes first.** The installed version is `factory/managed.json`'s `version`.
+The unreviewed sections of `factory/UPGRADING.md` are those newer than `config.json`'s
+`overlayReviewed` (every section when the key is absent; a `## Unreleased` section counts as newer
+than every release). For each item in them, oldest section first, compare what it says with the
+project's actual overlay (`config.json` and every role file) and its test setup, and propose the
+concrete overlay edit it calls for (the line to drop, keep, or add, in which file), or say it
+needs nothing here and why. Ask about one item at a time, with your recommended answer. A change
+the item calls for outside the overlay (a test config, a script, code) is named for the user to
+queue as its own job, never made here. On finishing the pass (also when there was nothing
+unreviewed), set `overlayReviewed` to the installed version, along with the rest of the agreed
+overlay.
 
 **Interview.** Use the same discipline as `explore`: ask **one question at a time**, in prose,
 each with your **recommended answer** and the reason for it. Facts are yours to find; decisions
@@ -908,7 +948,16 @@ are facts; which of them gate a merge is a decision). Cover only the v1 overlay,
    coverage, security, contract).
 3. `maxRound` — the default review budget for a new job.
 4. `dashboard.settleAfterHours` — how long a merged job stays in the Merged column.
-5. `gate` — the shell commands, in order, that must all exit 0; or no gate.
+5. `gate` — the shell commands, in order, that must all exit 0; or no gate. Tell the user to
+   expect many jobs running the gate at once on this machine (builders, reviewers, and approvers
+   of several jobs, and other projects), and point at `factory/TESTING.md`. Then ask the
+   project-side questions it raises, one at a time: does each test run get its own ports and
+   data directories (temp and artifact directories too)? does any test share an instance (a
+   database, a server, a queue), and does it use per-run names there? does the full run retry a
+   failed test once and print the ones that needed it, and do targeted runs never retry? which
+   targeted checks (one test file, one package's tests, the typecheck, the lint) should the
+   builder and reviewer overlays name? The targeted checks go into those role files; a missing
+   per-run port, directory, name, or retry is project work, named for the user to queue.
 6. `merge.target` — the branch jobs are based on and merge into: `current` (the default: the
    branch the main checkout is on when a job is claimed) or a branch name such as `develop`.
    No `merge` key keeps `current`.
@@ -933,7 +982,11 @@ beyond `merge.target` such as squashing, PRs, or pushing, conditional reviewers)
 breaks one is refused: tell the user which rule and why, and ask again. Nothing is written for it.
 - No key outside v1. `config.json` holds only `schema` (`"factory/v1"`), `name`, `reviewers`,
   `maxRound`, `dashboard` (only `settleAfterHours`), `gate`, `merge` (only `target`), `archive`
-  (only `enabled`), `epic` (only `maxParallel`), and `roles`.
+  (only `enabled`), `epic` (only `maxParallel`), and `roles`, plus `overlayReviewed`, which only
+  the overlay-notes review sets.
+- `overlayReviewed`, when present, is a release version string `X.Y.Z` with no `v` (the form
+  `factory/managed.json`'s `version` uses). It is only ever set to the installed version, on
+  finishing the review pass; never another version, never an empty string, and never removed.
 - `name`, when present, is a string of 1–64 characters (Unicode code points) with no leading or
   trailing whitespace and no control characters; spaces, punctuation, and non-ASCII are fine.
   No name means leaving the key out, never an empty string.
@@ -972,7 +1025,7 @@ breaks one is refused: tell the user which rule and why, and ask again. Nothing 
 
 **Write.** Once the user agrees to the whole set, write `factory/config.json` (two-space
 JSON: `schema` first, then `name` first among the keys after `schema` when it is set, then the
-other keys in the order above) and the agreed role files, and delete any role file the user
+other keys in the order above, then `overlayReviewed` last) and the agreed role files, and delete any role file the user
 agreed to drop. Write nothing else.
 
 **Doctor last.** Run `bun factory/cli.ts doctor` from the repo root.
@@ -1016,7 +1069,7 @@ Finish with what changed, doctor's result, the commit (or why there is none), an
   `needs-human`, and the board shows it), never a question asked only in chat. Any session can then
   answer it with `/factory rework` or `/factory approve`.
 - Agents write only their own file (a reviewer also its `round-<N>/<key>/` supporting files);
-  you write only your job's feature.md, rework notes, and conflict notes (in an epic, every epic
+  you write only your job's feature.md, rework notes, conflict notes, and gate notes (in an epic, every epic
   job's, including the generated sync and fix `feature.md`), backlog edits (each committed at once),
   briefs' bookkeeping lines (`- Job:`, `- Abandoned:`), an epic plan's bookkeeping (`Status:`,
   `- Landed:`, `- Abandoned:`) and dependent drops, and events and epic events through the

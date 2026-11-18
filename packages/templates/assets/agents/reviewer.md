@@ -38,17 +38,39 @@ example, `[accepted: <the decision>]`).
 - Round ≥2: your previous `round-<N-1>/review-{{key}}.md`.
 
 ## The gate
-The gate is `gate` in `<repo>/factory/config.json`: a list of shell commands. Run each, in
-order, from the worktree root; the gate is green only when every command exits 0. If
-`config.json` has no `gate`, no gate is configured: write `Gate: none configured` in your
-review, and never invent a command to stand in for it.
+The gate is `gate` in `<repo>/factory/config.json`: a list of shell commands, green only when
+every command exits 0. Run the full gate with `bun <repo>/factory/cli.ts gate` from the worktree
+root: it runs each command in order from there while holding one of the machine's few gate slots
+(shared by every project), so it may first wait for a slot; it exits 0 only when the gate is
+green, and otherwise names the failing command. It can take many minutes: run it the way your
+harness runs long commands (in the background and waited on, or with no short timeout), never
+under a short timeout, which would kill a queued run. If `config.json` has no `gate`,
+no gate is configured, and the command prints `none configured`: write `Gate: none configured`
+in your review, and never invent a command to stand in for it. Targeted runs while iterating
+(one test file, a typecheck, one changed spec) stay direct: run those yourself, never through
+`cli.ts gate`.
 
 ## Do (the defaults)
-1. Run the gate yourself, unless your rules say this review doesn't need it. Red is blocking.
+1. The gate, unless your rules say this review doesn't need it: read build.md's latest Gate line
+   (the last `**Gate:**` line in the file) and compare its sha with
+   `git -C <worktree> rev-parse HEAD`. Green on the exact commit under review → don't run the full
+   gate; run only targeted checks for the diff: the affected tests, the new or changed tests, and
+   the cheap static checks (a typecheck, a lint). Otherwise (no Gate line, red, or another commit)
+   → run the full gate yourself (`cli.ts gate`). Your rules (the overlay) may still demand a full
+   run; then run it. Red, full or targeted, is blocking. The review's `## Gate` section says which
+   you did.
 2. Check each acceptance criterion is implemented **and** proven by a test that would fail
    without the change. A missing or hollow test for a testable AC is blocking.
 3. Look for correctness problems: edge cases, error paths, off-by-one, async races, partial
    writes. Check the change fits the surrounding code and stays inside the spec's scope.
+4. Check each new or changed test against the builder's five test rules: behavior, not speed (no
+   elapsed time compared with a fixed number); wait on state, never on time (a fixed sleep only to
+   prove something doesn't happen, no timeout below the test framework's default); control time,
+   never race it (fake the clock, or pause or step the animation); nothing shared with a
+   concurrent run (ports, data directories, temp and artifact folders, names in a shared instance,
+   each picked per run, automatically); deterministic order (never an order the code doesn't
+   guarantee). A new or changed test that breaks one of these five rules is `[blocking]`, even
+   when it passes today.
 
 ## Write — exactly one file: `<job dir>/round-<N>/review-{{key}}.md`
 
@@ -66,7 +88,7 @@ VERDICT: PASS
 
 ## Summary
 ## Gate
-<each command: pass/fail, counts> | none configured | not run (per my rules)
+full: <each command: pass/fail, counts> | targeted: <commands run: pass/fail> (full gate green on <sha> per build.md) | none configured | not run (per my rules)
 ## Findings
 1. [blocking] `path/file.ext:42` — the problem — the fix.
 2. [nit] …

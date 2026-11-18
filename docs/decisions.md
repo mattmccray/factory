@@ -218,6 +218,14 @@ contract is `docs/contract/v1.md`.
       `release`, `vX.Y.Z`, and `release-vX.Y.Z` to `origin` in one `git push --atomic`, never
       forced and never a `factory/*` ref, and prints the install line; `bun run release`
       itself still never pushes.
+    - Amended 2026-11-18 (approved by Matt; brief `factory/briefs/upgrade-overlay-notes.md`,
+      decision 2): `bun run release` also writes `docs/upgrading.md`, the overlay notes installed
+      as `factory/UPGRADING.md`. A non-empty `## Unreleased` section there is stamped
+      `## vX.Y.Z (YYYY-MM-DD)` (the new version and the release date), and a fresh, empty
+      `## Unreleased` heading goes above it; an empty or missing `## Unreleased` leaves the file
+      unchanged. It is computed before the first write with the versions and `CHANGELOG.md`,
+      written into the checkout before the bundle build (so the bundle carries it), restored on a
+      failed build, and committed in `chore(release): vX.Y.Z`. `--dry-run` still writes nothing.
 
 ## Invariants
 
@@ -267,3 +275,6 @@ Deliberately unfixed, but real:
   `token-spend-record`, decision 3).
 - A friendlier changelog line per job (an approver template change) or a model-written rewrite;
   today the entry is the job's merge subject (decision 14).
+- Andon showing the gate queue (which job holds or waits on a slot): the slot files already
+  record their holder, but the service would need them to name their job and to read them
+  (brief `gate-queue`, decision 6).

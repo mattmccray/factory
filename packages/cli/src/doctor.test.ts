@@ -27,19 +27,56 @@ afterEach(async () => {
 async function doctor(): Promise<{ code: number; out: string[]; err: string[] }> {
   const out: string[] = [];
   const err: string[] = [];
-  const code = await run(['doctor'], { root, stdout: (l) => out.push(l), stderr: (l) => err.push(l) });
+  // A throwaway ANDON_HOME: the machine's own gate.json is never read.
+  const code = await run(['doctor'], { root, env: { ANDON_HOME: join(tmp, 'andon') }, stdout: (l) => out.push(l), stderr: (l) => err.push(l) });
   return { code, out, err };
 }
 const writeConfig = (v: unknown): Promise<void> => writeFile(join(root, 'config.json'), typeof v === 'string' ? v : JSON.stringify(v));
 const writeManifest = (v: unknown): Promise<void> => writeFile(join(root, 'managed.json'), typeof v === 'string' ? v : JSON.stringify(v));
 const manifest = (files: Record<string, string>) => ({ schema: 'factory/v1', version: '1.0.0', files });
 
+describe('doctor: gate slots', () => {
+  const writeGate = async (text: string): Promise<void> => {
+    await mkdir(join(tmp, 'andon'), { recursive: true });
+    await writeFile(join(tmp, 'andon', 'gate.json'), text);
+  };
+
+  test('a missing gate.json is the default count', async () => {
+    const r = await doctor();
+    expect(r.code).toBe(0);
+    expect(r.out[1]).toBe('ok    gate slots: 2 (default)');
+  });
+
+  test('a valid gate.json reports its count', async () => {
+    await writeGate(JSON.stringify({ slots: 3 }));
+    const r = await doctor();
+    expect(r.code).toBe(0);
+    expect(r.out).toEqual(['ok    config.json', 'ok    gate slots: 3', 'note  unstamped install: no managed.json, hash checks skipped']);
+  });
+
+  test('an invalid gate.json is a FAIL with its reason, and every other check still runs', async () => {
+    const cases: Array<[string, string]> = [
+      ['nope', 'not valid JSON'],
+      ['{"slots":0}', 'slots must be a positive integer'],
+      ['{"slots":-1}', 'slots must be a positive integer'],
+      ['{"slots":1.5}', 'slots must be a positive integer'],
+      ['{"slots":2,"x":1}', "unknown key 'x'"],
+    ];
+    for (const [text, why] of cases) {
+      await writeGate(text);
+      const r = await doctor();
+      expect(r.code).toBe(1);
+      expect(r.out).toEqual(['ok    config.json', `FAIL  gate.json: ${why}`, 'note  unstamped install: no managed.json, hash checks skipped']);
+    }
+  });
+});
+
 describe('doctor: config (AC5)', () => {
   test('valid config and no manifest: exit 0, config ok, unstamped', async () => {
     const r = await doctor();
     expect(r.code).toBe(0);
     expect(r.err).toEqual([]);
-    expect(r.out).toEqual(['ok    config.json', 'note  unstamped install: no managed.json, hash checks skipped']);
+    expect(r.out).toEqual(['ok    config.json', 'ok    gate slots: 2 (default)', 'note  unstamped install: no managed.json, hash checks skipped']);
   });
 
   test('a config with a valid gate is ok', async () => {
@@ -200,6 +237,7 @@ describe('doctor: managed hashes (AC6)', () => {
     expect(r.code).toBe(0);
     expect(r.out).toEqual([
       'ok    config.json',
+      'ok    gate slots: 2 (default)',
       'ok    managed.json (version 1.0.0)',
       'ok    .claude/agents/builder.md',
       'ok    factory/CONTRACT.md',
@@ -249,7 +287,7 @@ describe('doctor: managed hashes (AC6)', () => {
       const fails = r.out.filter((l) => l.startsWith('FAIL'));
       expect(fails.length).toBe(1);
       expect(fails[0]).toStartWith('FAIL  managed.json: ');
-      expect(r.out.filter((l) => l.startsWith('ok ')).length).toBe(1); // only config.json
+      expect(r.out.filter((l) => l.startsWith('ok ')).length).toBe(2); // only config.json and the gate slots
     });
   }
 
@@ -298,7 +336,7 @@ describe('doctor: duplicate job numbers (AC6)', () => {
     await writeFile(join(root, 'jobs', '001-file'), 'x');
     const r = await doctor();
     expect(r.code).toBe(0);
-    expect(r.out).toEqual(['ok    config.json', 'note  unstamped install: no managed.json, hash checks skipped']);
+    expect(r.out).toEqual(['ok    config.json', 'ok    gate slots: 2 (default)', 'note  unstamped install: no managed.json, hash checks skipped']);
   });
 });
 
@@ -370,5 +408,80 @@ describe('doctor: epic plans (job 052, AC6)', () => {
       expect.stringMatching(/^FAIL {2}factory\/epics\/001-x\.md: epic slug "001-x" must not look like a job id/),
       'FAIL  factory/epics/link.md: not a regular file (a symlink is never followed)',
     ]);
+  });
+});
+
+describe('doctor: overlay notes (job 099, AC2, AC5)', () => {
+  const NOTES = [
+    '<!-- factory 0.9.0 · managed file -->',
+    '# Overlay notes',
+    '',
+    '## Unreleased',
+    '',
+    '## v0.9.0 (2026-12-01)',
+    '',
+    '- Nine.',
+    '',
+    '## v0.8.0 (2026-11-20)',
+    '',
+    '- Eight.',
+    '',
+    '## v0.7.0 (2026-11-14)',
+    '',
+    '- Seven.',
+    '',
+  ].join('\n');
+  const writeNotes = (text: string = NOTES): Promise<void> => writeFile(join(root, 'UPGRADING.md'), text);
+  const noteLines = (out: string[]): string[] => out.filter((l) => l.includes('overlay notes'));
+
+  test('sections newer than overlayReviewed: one note line with the count and /factory customize, exit 0', async () => {
+    await writeNotes();
+    await writeConfig({ ...CONFIG, overlayReviewed: '0.7.0' });
+    const r = await doctor();
+    expect(r.code).toBe(0);
+    expect(noteLines(r.out)).toEqual(['note  overlay notes since v0.7.0: 2; run /factory customize']);
+    expect(r.out.some((l) => l.startsWith('FAIL'))).toBe(false);
+  });
+
+  test('overlayReviewed absent: the count covers every section, and the line says they are unreviewed', async () => {
+    await writeNotes();
+    const r = await doctor();
+    expect(r.code).toBe(0);
+    expect(noteLines(r.out)).toEqual(['note  overlay notes unreviewed (no overlayReviewed in config.json): 3; run /factory customize']);
+  });
+
+  test('a non-empty Unreleased section counts as newer than every release', async () => {
+    await writeNotes(NOTES.replace('## Unreleased\n', '## Unreleased\n\n- Pending.\n'));
+    await writeConfig({ ...CONFIG, overlayReviewed: '0.9.0' });
+    expect(noteLines((await doctor()).out)).toEqual(['note  overlay notes since v0.9.0: 1; run /factory customize']);
+  });
+
+  test('a count of 0, or no factory/UPGRADING.md: no line', async () => {
+    await writeConfig({ ...CONFIG, overlayReviewed: '0.9.0' });
+    await writeNotes();
+    const reviewed = await doctor();
+    expect(reviewed.code).toBe(0);
+    expect(noteLines(reviewed.out)).toEqual([]);
+    await rm(join(root, 'UPGRADING.md'));
+    await writeConfig(CONFIG);
+    const none = await doctor();
+    expect(none.out).toEqual(['ok    config.json', 'ok    gate slots: 2 (default)', 'note  unstamped install: no managed.json, hash checks skipped']);
+  });
+
+  test('a factory/UPGRADING.md that resolves outside the repo is never read', async () => {
+    await writeFile(join(tmp, 'outside.md'), NOTES);
+    await symlink(join(tmp, 'outside.md'), join(root, 'UPGRADING.md'));
+    expect(noteLines((await doctor()).out)).toEqual([]);
+  });
+
+  test('a malformed overlayReviewed FAILs config.json in one line, and no note line is printed', async () => {
+    await writeNotes();
+    for (const overlayReviewed of ['v0.8.0', '0.8', '', 8]) {
+      await writeConfig({ ...CONFIG, overlayReviewed });
+      const r = await doctor();
+      expect(r.code).toBe(1);
+      expect(r.out[0]).toBe('FAIL  config.json: config: overlayReviewed must be a release version string X.Y.Z (no "v")');
+      expect(noteLines(r.out)).toEqual([]);
+    }
   });
 });

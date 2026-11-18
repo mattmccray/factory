@@ -497,7 +497,7 @@ describe('AC7: service run serves this CLI\'s tree', () => {
     const w = world();
     expect(await cli(w, 'run')).toEqual({ code: 0, err: [] });
     expect(w.served).toEqual([{ uiDir: join(SOURCE_ROOT, 'apps', 'andon-ui', 'dist'), cloneRoot: SOURCE_ROOT, versionFile: 'packages/templates/package.json' }]);
-    expect(serviceTree({ kind: 'release', root: '/b', files: { cli: async () => '', contract: async () => '' } })).toEqual({ uiDir: '/b/andon/ui', cloneRoot: '/b', versionFile: 'package.json' });
+    expect(serviceTree({ kind: 'release', root: '/b', files: { cli: async () => '', contract: async () => '', testing: async () => '', upgrading: async () => '' } })).toEqual({ uiDir: '/b/andon/ui', cloneRoot: '/b', versionFile: 'package.json' });
     expect(await service(['run'], host(w), TREE)).toBe(0);
     expect(w.served.at(-1)).toEqual(TREE);
   });

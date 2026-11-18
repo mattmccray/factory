@@ -119,6 +119,14 @@ both are rendered into the managed agents, so a new reviewer has no agent, and a
 no effect, until you upgrade. If a managed file was edited locally, upgrade refuses and names it;
 see step 7 below.
 
+When a release changes a default your overlay may work around or duplicate, `factory upgrade`
+prints its overlay notes (from `factory/UPGRADING.md`) after its summary line, and ends with a
+line saying to run `/factory customize`. Do: customize walks each note against your actual
+overlay and test setup, proposes the overlay edits one at a time, names any test-config or code
+change for you to queue as its own job, and records the review as `overlayReviewed` in
+`factory/config.json`. Until then, `bun factory/cli.ts doctor` prints a `note` line counting the
+unreviewed notes.
+
 ## Using it
 
 This section follows one feature in an example project, `notes-app`, a small web app with a
@@ -143,7 +151,11 @@ Then, in Claude Code:
 `gate` (say `["bun test", "bun run typecheck"]`), each role's model under `roles`, and any
 `factory/roles/<role>.md` rules (for example, "tests are colocated as `*.test.ts`" for the
 builder). It refuses anything `factory/v1` doesn't allow, runs doctor, and commits the overlay.
-Check the install and commit what `init` wrote:
+It also points at the testing guide, `factory/TESTING.md`, installed with the factory: expect
+many jobs running the gate at once on the machine, so the interview asks whether each test run
+gets its own ports and data directories, how tests share an instance, how the full run retries,
+and which targeted checks the role overlays should name. Check the install and commit what
+`init` wrote:
 
 ```sh
 bun factory/cli.ts doctor        # one line per check; exits 0 when nothing failed

@@ -136,6 +136,7 @@ describe('usage and show (AC3)', () => {
       archive: 'usage: archive <id> | --all [--force]',
       prune: 'usage: prune',
       backlog: 'usage: backlog',
+      gate: 'usage: gate',
       epic: 'usage: epic start|event|next|show|abandon <slug> …',
       epicStart: 'usage: epic start <slug> [session=t3code:<environmentId>/<threadId>]',
       epicEvent: 'usage: epic event <slug> <type> [field=value …]',
@@ -589,6 +590,118 @@ describe('merge.conflicted (job 051)', () => {
     expect(written.conflicts).toBe(1);
     // A job.json from before the field: rebuild adds it back from the log.
     const { conflicts: _dropped, ...legacy } = written;
+    await writeFile(join(root, 'jobs', ID, 'job.json'), JSON.stringify(legacy));
+    await ok('rebuild', ID);
+    expect(await snap()).toEqual(written);
+  });
+});
+
+describe('gate.failed (job 097)', () => {
+  const snap = async (): Promise<Record<string, unknown>> => {
+    const v: unknown = JSON.parse(await readFile(join(root, 'jobs', ID, 'job.json'), 'utf8'));
+    if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new Error('job.json is not an object');
+    return Object.fromEntries(Object.entries(v));
+  };
+  const refused = async (argv: string[]): Promise<string> => {
+    const before = await snapshotJobs();
+    const r = await cli(...argv);
+    expect(r.code).toBe(1);
+    expect(r.out).toEqual([]);
+    expect(r.err.length).toBe(1);
+    expect(r.err[0]).not.toContain('\n');
+    expect(await snapshotJobs()).toEqual(before);
+    return r.err[0] ?? '';
+  };
+  const ok = async (...argv: string[]): Promise<void> => {
+    const r = await cli(...argv);
+    expect(r.err).toEqual([]);
+    expect(r.code).toBe(0);
+  };
+  const passRound = async (n: number): Promise<void> => {
+    await ok('event', ID, 'round.started', `round=${n}`);
+    for (const key of CONFIG.reviewers) {
+      const dir = join(root, 'jobs', ID, `round-${n}`);
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, `review-${key}.md`), 'VERDICT: PASS\n\n# Review\n');
+      await ok('event', ID, 'agent.finished', 'role=reviewer', `key=${key}`, `round=${n}`);
+    }
+  };
+  const decide = async (first: string): Promise<void> => {
+    await writeFile(join(root, 'jobs', ID, 'decision.md'), `${first}\n\n## Gate failure\n`);
+    await ok('event', ID, 'agent.finished', 'role=approver');
+  };
+  const toApprove = async (): Promise<void> => {
+    await ok('claim', SLUG);
+    await ok('event', ID, 'stage.entered', 'stage=spec');
+    await ok('event', ID, 'stage.entered', 'stage=build');
+    await passRound(1);
+    await ok('event', ID, 'stage.entered', 'stage=approve');
+  };
+
+  test('AC2: from approve on REWORK it prints build; job.json has gateFailures 1, maxRound round + 2, the note', async () => {
+    await toApprove();
+    await decide('REWORK');
+    expect(await snap()).toMatchObject({ decision: 'REWORK', gateFailures: 0 });
+    expect(await cli('event', ID, 'gate.failed', 'reason=bun run test exited 1')).toEqual({ code: 0, out: ['build'], err: [] });
+    expect(await snap()).toMatchObject({ stage: 'build', round: 1, maxRound: 3, gateFailures: 1, conflicts: 0, note: 'bun run test exited 1', decision: null });
+    await refused(['event', ID, 'round.started', 'round=3']);
+    await ok('event', ID, 'round.started', 'round=2');
+  });
+
+  test('AC3: rejected outside approve, or without REWORK; a third is refused naming job.escalated, which is then accepted', async () => {
+    await ok('claim', SLUG);
+    await ok('event', ID, 'stage.entered', 'stage=spec');
+    await refused(['event', ID, 'gate.failed', 'reason=x']);
+    await ok('event', ID, 'stage.entered', 'stage=build');
+    await refused(['event', ID, 'gate.failed', 'reason=x']);
+    await passRound(1);
+    await refused(['event', ID, 'gate.failed', 'reason=x']);
+    await ok('event', ID, 'stage.entered', 'stage=approve');
+    await refused(['event', ID, 'gate.failed', 'reason=x']); // no decision yet
+    await decide('APPROVE');
+    await refused(['event', ID, 'gate.failed', 'reason=x']);
+    await decide('ESCALATE');
+    await refused(['event', ID, 'gate.failed', 'reason=x']);
+    await decide('REWORK');
+    await ok('event', ID, 'gate.failed', 'reason=one');
+    await passRound(2);
+    await ok('event', ID, 'stage.entered', 'stage=approve');
+    await decide('REWORK');
+    await ok('event', ID, 'gate.failed', 'reason=two');
+    await passRound(3);
+    await ok('event', ID, 'stage.entered', 'stage=approve');
+    await decide('REWORK');
+    expect(await refused(['event', ID, 'gate.failed', 'reason=three'])).toContain(
+      'gate.failed refused: this job has already failed the gate 2 times (the limit is 2); log job.escalated instead',
+    );
+    expect(await cli('event', ID, 'job.escalated', 'reason=gate red a third time')).toEqual({ code: 0, out: ['needs-human'], err: [] });
+    expect(await snap()).toMatchObject({ stage: 'needs-human', gateFailures: 2, stoppedBy: 'escalated' });
+    // From needs-human, even after a human approval, it stays rejected.
+    await ok('event', ID, 'job.human-approved');
+    await refused(['event', ID, 'gate.failed', 'reason=x']);
+  });
+
+  test('AC3: any field but a non-empty reason is rejected, and nothing is written', async () => {
+    await toApprove();
+    await decide('REWORK');
+    for (const extra of ['maxRound=5', 'round=2', 'g=1', 'gateFailures=1', 'verdict=REWORK', 'session=t3code:env-1/thread-A']) {
+      const name = extra.split('=')[0] ?? '';
+      expect(await refused(['event', ID, 'gate.failed', 'reason=x', extra])).toContain(`extra field: unknown key '${name}'`);
+    }
+    await refused(['event', ID, 'gate.failed']);
+    await refused(['event', ID, 'gate.failed', 'reason=']);
+    await ok('event', ID, 'gate.failed', 'reason=42');
+    expect(await snap()).toMatchObject({ note: '42' });
+  });
+
+  test('AC4: job.json always has gateFailures; rebuild derives it and changes nothing else', async () => {
+    await toApprove();
+    expect(await snap()).toMatchObject({ gateFailures: 0 });
+    await decide('REWORK');
+    await ok('event', ID, 'gate.failed', 'reason=one');
+    const written = await snap();
+    expect(written.gateFailures).toBe(1);
+    const { gateFailures: _dropped, ...legacy } = written;
     await writeFile(join(root, 'jobs', ID, 'job.json'), JSON.stringify(legacy));
     await ok('rebuild', ID);
     expect(await snap()).toEqual(written);

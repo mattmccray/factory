@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { type EventInput, type FactoryEvent, type Session, archiveEnabled, checkEpicSlug, checkTransition, epicMaxParallel, isSession, mergeTarget, parseConfig, parseEventInput, parseSession } from './contract';
+import { type EventInput, type FactoryEvent, type Session, GATE_FAILURE_LIMIT, archiveEnabled, checkEpicSlug, checkTransition, epicMaxParallel, isSession, mergeTarget, parseConfig, parseEventInput, parseSession } from './contract';
 import { project } from './project';
 
 const shipped: unknown = await Bun.file(new URL('./fixtures/config.json', import.meta.url)).json();
@@ -214,6 +214,26 @@ describe('parseConfig: archive (job 045, AC6)', () => {
       }
       expect(message).toMatch(want);
       expect(message).not.toContain('\n');
+    }
+  });
+});
+
+describe('parseConfig: overlayReviewed (job 099, AC2)', () => {
+  test('accepts a release version X.Y.Z and keeps it; absent means none reviewed', () => {
+    expect(parseConfig({ ...base, overlayReviewed: '0.8.0' }).overlayReviewed).toBe('0.8.0');
+    expect(parseConfig({ ...base, overlayReviewed: '12.0.31' }).overlayReviewed).toBe('12.0.31');
+    expect('overlayReviewed' in parseConfig(base)).toBe(false);
+  });
+
+  test('rejects a "v" prefix, a short version, an empty string, a number, and null, in one line', () => {
+    for (const overlayReviewed of ['v0.8.0', '0.8', '', 'latest', '0.8.0-rc1', 8, 0.8, null, true, ['0.8.0']]) {
+      let message = '';
+      try {
+        parseConfig({ ...base, overlayReviewed });
+      } catch (e) {
+        message = e instanceof Error ? e.message : String(e);
+      }
+      expect({ overlayReviewed, message }).toEqual({ overlayReviewed, message: 'config: overlayReviewed must be a release version string X.Y.Z (no "v")' });
     }
   });
 });
@@ -616,6 +636,101 @@ describe('merge.conflicted (job 051)', () => {
 
   test('a job sent back by a conflict can still escalate from build', () => {
     expect(() => checkTransition([...approve, ...log(conflicted)], { type: 'job.escalated', reason: 'r' })).not.toThrow();
+  });
+});
+
+describe('gate.failed (job 097)', () => {
+  const failed: EventInput = { type: 'gate.failed', reason: 'bun run test exited 1: 2 failing tests' };
+  const decide = (verdict: 'APPROVE' | 'ESCALATE' | 'REWORK'): EventInput => ({ type: 'agent.finished', role: 'approver', verdict });
+  const spec = log(claimed, { type: 'stage.entered', stage: 'spec' });
+  const review = [...toBuild, ...log(round1)];
+  const approve = [...toBuild, ...log(round1, fin('security', 'PASS'), fin('ux', 'PASS'), { type: 'stage.entered', stage: 'approve' })];
+  const rework = [...approve, ...log(decide('REWORK'))];
+  // From approve at round r with REWORK: gate.failed, rounds r+1 (and on), approve again, REWORK.
+  const failedAgain = (prior: FactoryEvent[], r: number): FactoryEvent[] => [
+    ...prior, ...log(failed, { ...round1, round: r + 1 }, fin('security', 'PASS', r + 1), fin('ux', 'PASS', r + 1),
+      { type: 'stage.entered', stage: 'approve' }, decide('REWORK')),
+  ];
+
+  test('the limit is 2', () => {
+    expect(GATE_FAILURE_LIMIT).toBe(2);
+  });
+
+  test('AC3: parses a non-empty reason only', () => {
+    expect(parseEventInput('gate.failed', { reason: failed.type === 'gate.failed' ? failed.reason : '' })).toEqual(failed);
+    expect(() => parseEventInput('gate.failed', {})).toThrow(/reason/);
+    expect(() => parseEventInput('gate.failed', { reason: '' })).toThrow(/reason/);
+    for (const extra of ['maxRound', 'round', 'k', 'g', 'gateFailures', 'conflicts', 'session', 'verdict', 'decision']) {
+      expect(() => parseEventInput('gate.failed', { reason: 'x', [extra]: 1 })).toThrow(new RegExp(`extra field.*'${extra}'`));
+    }
+  });
+
+  test('AC2: accepted from approve when the approver decided REWORK', () => {
+    expect(() => checkTransition(rework, failed)).not.toThrow();
+    // The latest approver decision since entering approve counts.
+    expect(() => checkTransition([...approve, ...log(decide('APPROVE'), decide('REWORK'))], failed)).not.toThrow();
+  });
+
+  test('AC3: rejected from approve with APPROVE, ESCALATE, or no decision', () => {
+    for (const l of [approve, [...approve, ...log(decide('APPROVE'))], [...approve, ...log(decide('ESCALATE'))], [...approve, ...log(decide('REWORK'), decide('APPROVE'))]]) {
+      expect(() => checkTransition(l, failed)).toThrow(/REWORK/);
+    }
+  });
+
+  test('AC3: a REWORK from before the job last entered approve does not count', () => {
+    // REWORK written in review (out of order), then approve entered: no decision in approve yet.
+    const stale = [...toBuild, ...log(round1, fin('security', 'PASS'), fin('ux', 'PASS'), decide('REWORK'), { type: 'stage.entered', stage: 'approve' })];
+    expect(() => checkTransition(stale, failed)).toThrow(/REWORK/);
+    // After a gate.failed, the spent REWORK no longer counts on the next approve.
+    const back = [...rework, ...log(failed, { ...round1, round: 2 }, fin('security', 'PASS', 2), fin('ux', 'PASS', 2), { type: 'stage.entered', stage: 'approve' })];
+    expect(() => checkTransition(back, failed)).toThrow(/REWORK/);
+  });
+
+  test('AC3: rejected from every other stage, including needs-human after a human approval', () => {
+    const human = [...rework, ...log({ type: 'job.escalated', reason: 'r' })];
+    const approved = [...human, ...log({ type: 'job.human-approved' })];
+    const merged = [...approve, ...log({ type: 'job.merged', sha: 'a' })];
+    const abandoned = [...human, ...log({ type: 'job.abandoned', reason: 'x' })];
+    for (const l of [log(claimed), spec, toBuild, review, human, approved]) expect(() => checkTransition(l, failed)).toThrow(/not allowed from stage/);
+    // A REWORK left over from build (the job went back to build since) doesn't make it legal.
+    expect(() => checkTransition([...rework, ...log(failed, decide('REWORK'))], failed)).toThrow(/not allowed from stage 'build'/);
+    for (const l of [merged, abandoned]) expect(() => checkTransition(l, failed)).toThrow(/terminal/);
+  });
+
+  test('AC3: a third gate.failed is refused with one line naming job.escalated; job.escalated is then accepted', () => {
+    const twice = failedAgain(failedAgain(rework, 1), 2);
+    expect(() => checkTransition(twice, failed)).toThrow(/job\.escalated/);
+    let reason = '';
+    try {
+      checkTransition(twice, failed);
+    } catch (e) {
+      reason = e instanceof Error ? e.message : String(e);
+    }
+    expect(reason).toBe('gate.failed refused: this job has already failed the gate 2 times (the limit is 2); log job.escalated instead');
+    expect(() => checkTransition(twice, { type: 'job.escalated', reason: 'gate red a third time' })).not.toThrow();
+    // One failure leaves room for a second.
+    expect(() => checkTransition(failedAgain(rework, 1), failed)).not.toThrow();
+  });
+
+  test('AC2: moves the job to build: the next round is r + 1, and build again is allowed up to round r + 2', () => {
+    const back = [...rework, ...log(failed)]; // round 1, maxRound 2 -> maxRound 3
+    expect(() => checkTransition(back, { ...round1, round: 3 })).toThrow(/previous \+ 1 \(2\)/);
+    expect(() => checkTransition(back, { ...round1, round: 2 })).not.toThrow();
+    const r2 = [...back, ...log({ ...round1, round: 2 }, fin('security', 'CHANGES', 2), fin('ux', 'PASS', 2))];
+    expect(() => checkTransition(r2, { type: 'stage.entered', stage: 'build' })).not.toThrow();
+    const r3 = [...r2, ...log({ type: 'stage.entered', stage: 'build' }, { ...round1, round: 3 }, fin('security', 'PASS', 3), fin('ux', 'PASS', 3))];
+    expect(() => checkTransition(r3, { type: 'stage.entered', stage: 'build' })).toThrow(/maxRound 3/);
+    expect(() => checkTransition(r3, { type: 'stage.entered', stage: 'approve' })).not.toThrow();
+  });
+
+  test('is counted apart from merge.conflicted: two conflicts leave both gate failures', () => {
+    const conflicted: EventInput = { type: 'merge.conflicted', reason: 'c' };
+    const viaConflict = (prior: FactoryEvent[], r: number): FactoryEvent[] => [
+      ...prior, ...log(conflicted, { ...round1, round: r + 1 }, fin('security', 'PASS', r + 1), fin('ux', 'PASS', r + 1), { type: 'stage.entered', stage: 'approve' }),
+    ];
+    const twice = [...viaConflict(viaConflict(approve, 1), 2), ...log(decide('REWORK'))];
+    expect(() => checkTransition(twice, failed)).not.toThrow();
+    expect(() => checkTransition(failedAgain(failedAgain(rework, 1), 2), conflicted)).not.toThrow();
   });
 });
 

@@ -107,6 +107,38 @@ describe('appendEvent / job.json', () => {
     expect(snap.decision).toBe('APPROVE');
   });
 
+  test('097 AC1: a decision.md whose first line is REWORK sets decision REWORK; any other token writes nothing', async () => {
+    await toReview();
+    for (const k of REVIEWERS) {
+      await writeReview(k, 'VERDICT: PASS');
+      await appendEvent(root, ID, ev('agent.finished', { role: 'reviewer', key: k, round: 1 }));
+    }
+    await appendEvent(root, ID, ev('stage.entered', { stage: 'approve' }));
+    const log = join(jobDir(), 'events.jsonl');
+    for (const bad of ['Rework', 'REWORKED', 'GATE', 'CHANGES']) {
+      await writeFile(join(jobDir(), 'decision.md'), `${bad}\n\n## Gate failure\n`);
+      const before = await readFile(log);
+      const json = await readFile(join(jobDir(), 'job.json'));
+      await expect(appendEvent(root, ID, ev('agent.finished', { role: 'approver' }))).rejects.toThrow('"APPROVE", "ESCALATE", "REWORK"');
+      expect(Buffer.compare(await readFile(log), before)).toBe(0);
+      expect(Buffer.compare(await readFile(join(jobDir(), 'job.json')), json)).toBe(0);
+    }
+    await writeFile(join(jobDir(), 'decision.md'), 'REWORK\n\n## Gate failure\n');
+    const snap = await appendEvent(root, ID, ev('agent.finished', { role: 'approver' }));
+    expect(snap.decision).toBe('REWORK');
+    expect((await readLog(root, ID)).at(-1)).toMatchObject({ type: 'agent.finished', role: 'approver', verdict: 'REWORK' });
+    // gate.failed on that REWORK lands; a second one, now from build, is rejected and writes nothing.
+    const back = await appendEvent(root, ID, ev('gate.failed', { reason: 'bun run test exited 1' }));
+    expect(back).toMatchObject({ stage: 'build', gateFailures: 1, decision: null, note: 'bun run test exited 1', maxRound: 3 });
+    const before = await readFile(log);
+    await expect(appendEvent(root, ID, ev('gate.failed', { reason: 'again' }))).rejects.toThrow(/not allowed from stage 'build'/);
+    expect(Buffer.compare(await readFile(log), before)).toBe(0);
+    // rebuild derives the same gateFailures from the log.
+    await rm(join(jobDir(), 'job.json'));
+    await rebuild(root, ID);
+    expect(JSON.parse(await readFile(join(jobDir(), 'job.json'), 'utf8'))).toEqual(JSON.parse(JSON.stringify(back)));
+  });
+
   test('a rejected verdict file writes nothing', async () => {
     await toReview();
     await writeReview('security', 'VERDICT: pass');
@@ -148,6 +180,8 @@ describe('readVerdict', () => {
     const p = join(root, 'decision.md');
     await writeFile(p, 'ESCALATE\n');
     expect(await readVerdict(p, ['APPROVE', 'ESCALATE'])).toBe('ESCALATE');
+    await writeFile(p, 'REWORK\n');
+    expect(await readVerdict(p, ['APPROVE', 'ESCALATE', 'REWORK'])).toBe('REWORK');
   });
 });
 
@@ -391,7 +425,7 @@ describe('parseLog', () => {
 // Copies of this repo's own jobs (a merge conflict, escalations, a rework from approve): the
 // reducer must rebuild each stored job.json exactly (decision 3, job 087 AC2). They were written
 // before usage was recorded: every stored key keeps its value, and the added usage keys read
-// "not recorded" (093 AC4).
+// "not recorded" (093 AC4). They predate gate.failed too: each gains only gateFailures 0 (097 AC4).
 describe('rebuild over recorded jobs', () => {
   const fixtures = new URL('./fixtures/jobs/', import.meta.url).pathname;
   test('project(events.jsonl) keeps every key of the stored job.json for every fixture job', async () => {
@@ -403,7 +437,8 @@ describe('rebuild over recorded jobs', () => {
       const snap: unknown = JSON.parse(JSON.stringify(project(log)));
       expect({ id, snapshot: snap }).toMatchObject({ id, snapshot: stored });
       if (typeof stored !== 'object' || stored === null || typeof snap !== 'object' || snap === null) throw new Error('not an object');
-      expect(Object.keys(snap).filter((k) => !(k in stored))).toEqual(['usage']);
+      expect(Object.keys(snap).filter((k) => !(k in stored))).toEqual(['gateFailures', 'usage']);
+      expect({ id, gateFailures: project(log).gateFailures }).toEqual({ id, gateFailures: 0 });
     }
   });
 

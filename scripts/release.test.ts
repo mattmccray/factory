@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { gitIn } from '../packages/cli/src/gitrepo';
-import { type BuildBundle, type Entry, areaOf, buildWithScript, bump, collect, formatSection, parseSubject, prependChangelog, RELEASE_BRANCH, type RunGate, readGate, release, setVersion } from './release';
+import { type BuildBundle, type Entry, areaOf, buildWithScript, bump, collect, formatSection, parseSubject, prependChangelog, RELEASE_BRANCH, type RunGate, readGate, release, setVersion, stampUnreleased, UPGRADING } from './release';
 
 const TODAY = '2026-10-29';
 
@@ -104,7 +104,7 @@ async function installLink(): Promise<void> {
 /** Everything the release could change: HEAD, tags, status, and each file's bytes. */
 async function snapshot(): Promise<Record<string, string>> {
   const files: Record<string, string> = {};
-  for (const path of [...Object.keys(PACKAGES), 'CHANGELOG.md', CONFIG]) files[path] = existsSync(join(repo, path)) ? await read(path) : '<absent>';
+  for (const path of [...Object.keys(PACKAGES), 'CHANGELOG.md', UPGRADING, CONFIG]) files[path] = existsSync(join(repo, path)) ? await read(path) : '<absent>';
   return {
     ...files,
     head: gitIn(repo, 'rev-parse', 'HEAD'),
@@ -116,8 +116,11 @@ async function snapshot(): Promise<Record<string, string>> {
 }
 
 // A stand-in bundle builder for these synthetic repos (scripts/bundle.test.ts builds the real one):
-// a package.json with bin.factory at the checkout's templates version, and the bin itself.
+// a package.json with bin.factory at the checkout's templates version, the bin itself, and the
+// baked managed files the release checks for.
 const fakeBuild: BuildBundle = (tree, out) => {
+  mkdirSync(join(out, 'managed'), { recursive: true });
+  for (const f of ['cli.ts', 'CONTRACT.md', 'TESTING.md', 'UPGRADING.md']) writeFileSync(join(out, 'managed', f), `${f}\n`);
   const pkg: unknown = JSON.parse(readFileSync(join(tree, 'packages', 'templates', 'package.json'), 'utf8'));
   const version = typeof pkg === 'object' && pkg !== null && 'version' in pkg ? pkg.version : undefined;
   mkdirSync(join(out, 'bin'), { recursive: true });
@@ -405,6 +408,80 @@ describe('a real run (AC4)', () => {
   });
 });
 
+describe('the overlay notes, docs/upgrading.md (job 099, AC3)', () => {
+  const HEAD = '# Overlay notes\n\nA preamble naming `## Unreleased` inline.\n\n';
+  const OLD = '## v0.1.0 (2026-10-01)\n\n- Old item.\n';
+  const PENDING = `${HEAD}## Unreleased\n\n- New item: check it.\n- Another.\n\n${OLD}`;
+
+  test('stampUnreleased: stamps a non-empty Unreleased and puts a fresh empty one above it', () => {
+    expect(stampUnreleased(PENDING, '0.2.0', TODAY)).toBe(`${HEAD}## Unreleased\n\n## v0.2.0 (${TODAY})\n\n- New item: check it.\n- Another.\n\n${OLD}`);
+    expect(stampUnreleased(`${HEAD}## Unreleased\n- Last section.\n`, '1.0.0', TODAY)).toBe(`${HEAD}## Unreleased\n\n## v1.0.0 (${TODAY})\n- Last section.\n`);
+  });
+
+  test('stampUnreleased: an empty or missing Unreleased leaves the file unchanged (null)', () => {
+    expect(stampUnreleased(`${HEAD}## Unreleased\n\n${OLD}`, '0.2.0', TODAY)).toBeNull();
+    expect(stampUnreleased(`${HEAD}## Unreleased\n  \n`, '0.2.0', TODAY)).toBeNull();
+    expect(stampUnreleased(`${HEAD}${OLD}`, '0.2.0', TODAY)).toBeNull();
+  });
+
+  async function releasable(notes: string | null): Promise<void> {
+    await seed();
+    if (notes !== null) {
+      await put(UPGRADING, notes);
+      gitIn(repo, 'add', '-A');
+      gitIn(repo, 'commit', '--quiet', '-m', 'chore: overlay notes');
+    }
+    gitIn(repo, 'tag', '-a', 'v0.1.0', '-m', 'factory v0.1.0');
+    await jobMerge('feat(cli): add c', '060-c');
+  }
+
+  test('a real run stamps it and commits it in chore(release)', async () => {
+    await releasable(PENDING);
+    const r = run();
+    expect(r.code).toBe(0);
+    expect(await read(UPGRADING)).toBe(stampUnreleased(PENDING, '0.2.0', TODAY) ?? '');
+    expect(gitIn(repo, 'log', '-1', '--format=%s')).toBe('chore(release): v0.2.0');
+    expect(gitIn(repo, 'diff', '--name-only', 'HEAD~1', 'HEAD').split('\n')).toContain(UPGRADING);
+    expect(gitIn(repo, 'status', '--porcelain')).toBe('');
+  });
+
+  test('an empty Unreleased, or no file at all: unchanged and not in the commit', async () => {
+    const empty = `${HEAD}## Unreleased\n\n${OLD}`;
+    await releasable(empty);
+    expect(run().code).toBe(0);
+    expect(await read(UPGRADING)).toBe(empty);
+    expect(gitIn(repo, 'diff', '--name-only', 'HEAD~1', 'HEAD').split('\n')).not.toContain(UPGRADING);
+  });
+
+  test('no docs/upgrading.md: the release still runs and creates none', async () => {
+    await releasable(null);
+    expect(run().code).toBe(0);
+    expect(existsSync(join(repo, UPGRADING))).toBe(false);
+  });
+
+  test('the build sees it stamped; a failed build restores it', async () => {
+    await releasable(PENDING);
+    const before = await snapshot();
+    const seen: string[] = [];
+    const r = run(false, (tree) => {
+      seen.push(readFileSync(join(tree, UPGRADING), 'utf8'));
+      throw new Error('boom');
+    });
+    expect(r.out).toBe('release failed: bundle build: boom\n');
+    expect(seen).toEqual([stampUnreleased(PENDING, '0.2.0', TODAY) ?? '']);
+    expect(await snapshot()).toEqual(before);
+    expect(await read(UPGRADING)).toBe(PENDING);
+  });
+
+  test('--dry-run writes nothing', async () => {
+    await releasable(PENDING);
+    const before = await snapshot();
+    expect(run(true).code).toBe(0);
+    expect(await snapshot()).toEqual(before);
+    expect(await read(UPGRADING)).toBe(PENDING);
+  });
+});
+
 describe('baseline and dry run (AC5)', () => {
   async function history(): Promise<void> {
     await seed('Initial import');
@@ -549,7 +626,7 @@ describe('the release bundle on the release branch (060 AC4)', () => {
     expect(bundle).not.toBeNull();
     expect(gitIn(repo, 'log', '-1', '--format=%B', 'release')).toContain(main);
     expect(gitIn(repo, 'rev-list', '--parents', '-n', '1', 'release').split(' ')).toHaveLength(1); // the first is a root commit
-    expect(gitIn(repo, 'ls-tree', '-r', '--name-only', 'release').split('\n')).toEqual(['CHANGELOG.md', 'bin/factory.js', 'package.json']);
+    expect(gitIn(repo, 'ls-tree', '-r', '--name-only', 'release').split('\n')).toEqual(['CHANGELOG.md', 'bin/factory.js', 'managed/CONTRACT.md', 'managed/TESTING.md', 'managed/UPGRADING.md', 'managed/cli.ts', 'package.json']);
     expect(gitIn(repo, 'ls-tree', 'release', 'bin/factory.js')).toStartWith('100755 blob');
     const pkg: unknown = JSON.parse(gitIn(repo, 'show', 'release:package.json'));
     expect(pkg).toMatchObject({ version: '0.2.0', bin: { factory: 'bin/factory.js' } });
@@ -604,6 +681,10 @@ describe('a failed bundle build restores the release\'s writes (060 AC5, 090 AC3
       throw new Error('vite build failed: boom\nmore detail');
     },
     'a bundle with no bin': (_tree, out) => writeFileSync(join(out, 'package.json'), '{"name":"factory"}\n'),
+    'a bundle with no baked overlay notes': (tree, out) => {
+      fakeBuild(tree, out);
+      rmSync(join(out, 'managed', 'UPGRADING.md'));
+    },
     'the default builder, with no scripts/bundle.ts in the tree': buildWithScript,
   };
   for (const [name, build] of Object.entries(failing)) {
