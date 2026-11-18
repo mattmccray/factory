@@ -4,11 +4,11 @@ import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, un
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { type Config, parseConfig, parseManifest } from '@factory/contract';
-import { VERSION, cliStampLine, contractStampLine, renderClaudeCode } from '@factory/templates';
+import { VERSION, cliStampLine, contractStampLine, renderClaudeCode, testingStampLine, upgradingStampLine } from '@factory/templates';
 import { gitIn, initRepo } from './gitrepo';
-import { installedContract } from './bundle';
+import { SOURCE_RELEASE, installedContract, installedTesting, installedUpgrading } from './bundle';
 import type { ReleaseFiles } from './bundle';
-import { DEFAULT_CONFIG, GITIGNORE_LINES, runInstalledDoctor, upgrade, withRuntimeIgnores } from './install';
+import { CUSTOMIZE_LINE, DEFAULT_CONFIG, GITIGNORE_LINES, overlayNoteLines, runInstalledDoctor, upgrade, withRuntimeIgnores } from './install';
 import type { DoctorRunner } from './install';
 import { USAGE, run } from './index';
 import type { Origin } from './index';
@@ -69,6 +69,11 @@ const text = (root: string, rel: string): Promise<string> => readFile(join(root,
 const manifestOf = async (root: string) => parseManifest(JSON.parse(await text(root, 'factory/managed.json')));
 const configWith = (reviewers: string[]): string => `${JSON.stringify({ ...DEFAULT_CONFIG, reviewers })}\n`;
 const agent = (k: string): string => `.claude/agents/factory-${k}.md`;
+// The overlay notes `upgrade` prints after its summary when it upgrades from `old`, read from this
+// source tree's `docs/upgrading.md` (whatever its `## Unreleased` holds today).
+const notesSince = async (old: string): Promise<string[]> => overlayNoteLines(await installedUpgrading(), old, VERSION);
+// The managed paths beyond the render: the installed CLI, contract, testing guide, and overlay notes.
+const DOCS = ['factory/CONTRACT.md', 'factory/TESTING.md', 'factory/UPGRADING.md', 'factory/cli.ts'];
 
 describe('init on an empty project (AC1)', () => {
   test('writes the render, CLI, contract, default config, and a manifest of exactly those files', async () => {
@@ -83,11 +88,13 @@ describe('init on an empty project (AC1)', () => {
       reviewers: ['code'],
       maxRound: 2,
       dashboard: { settleAfterHours: 24 },
+      overlayReviewed: VERSION,
     });
 
-    // The default config's bytes are fixed: no `name` (a folder name baked in would be wrong for other clones).
+    // The default config's bytes are fixed: no `name` (a folder name baked in would be wrong for
+    // other clones), and `overlayReviewed` at the installed version (job 099: nothing to review).
     expect(await text(dir, 'factory/config.json')).toBe(
-      '{\n  "schema": "factory/v1",\n  "reviewers": [\n    "code"\n  ],\n  "maxRound": 2,\n  "dashboard": {\n    "settleAfterHours": 24\n  }\n}\n',
+      `{\n  "schema": "factory/v1",\n  "reviewers": [\n    "code"\n  ],\n  "maxRound": 2,\n  "dashboard": {\n    "settleAfterHours": 24\n  },\n  "overlayReviewed": "${VERSION}"\n}\n`,
     );
     expect('name' in config).toBe(false);
 
@@ -96,10 +103,12 @@ describe('init on an empty project (AC1)', () => {
 
     const contract = await text(dir, 'factory/CONTRACT.md');
     expect(contract).toBe(`${contractStampLine()}\n${await text(REPO, 'docs/contract/v1.md')}`);
+    expect(await text(dir, 'factory/TESTING.md')).toBe(`${testingStampLine()}\n${await text(REPO, 'docs/testing.md')}`);
+    expect(await text(dir, 'factory/UPGRADING.md')).toBe(`${upgradingStampLine()}\n${await text(REPO, 'docs/upgrading.md')}`);
 
     const manifest = await manifestOf(dir);
     expect(manifest.version).toBe(VERSION);
-    expect(Object.keys(manifest.files).sort()).toEqual([...Object.keys(files), 'factory/CONTRACT.md', 'factory/cli.ts'].sort());
+    expect(Object.keys(manifest.files).sort()).toEqual([...Object.keys(files), ...DOCS].sort());
     for (const [path, hash] of Object.entries(manifest.files)) expect({ path, hash }).toEqual({ path, hash: sha(await readFile(join(dir, path))) });
 
     const ignore = (await text(dir, '.gitignore')).split('\n');
@@ -264,7 +273,7 @@ describe('upgrade (AC4)', () => {
     const { files } = renderClaudeCode({ config });
     expect(await text(dir, agent('beta'))).toBe(files[agent('beta')] ?? '');
     expect(await Bun.file(join(dir, agent('alpha'))).exists()).toBe(false);
-    expect(Object.keys((await manifestOf(dir)).files).sort()).toEqual([...Object.keys(files), 'factory/CONTRACT.md', 'factory/cli.ts'].sort());
+    expect(Object.keys((await manifestOf(dir)).files).sort()).toEqual([...Object.keys(files), ...DOCS].sort());
     const after = await snapshot(dir);
     for (const rel of OVERLAY) expect({ rel, hash: after[rel] }).toEqual({ rel, hash: before[rel] });
     expect(await doctorCode(dir)).toBe(0);
@@ -459,7 +468,7 @@ describe('upgrade --commit', () => {
     expect(changed).toContain('factory/managed.json');
     expect(committed().map((l) => l.split('\t')[1])).toEqual(changed);
     const written = changed.filter((rel) => rel !== 'factory/managed.json').length;
-    expect(r.out).toEqual([`upgraded factory ${OLD} -> ${VERSION}: ${written} written, 0 removed`, ...(await installedDoctor(dir)), `committed ${gitIn(dir, 'rev-parse', '--short', 'HEAD')}`]);
+    expect(r.out).toEqual([`upgraded factory ${OLD} -> ${VERSION}: ${written} written, 0 removed`, ...(await notesSince(OLD)), ...(await installedDoctor(dir)), `committed ${gitIn(dir, 'rev-parse', '--short', 'HEAD')}`]);
     expect(gitIn(dir, 'status', '--porcelain')).toBe('');
     expect(await doctorCode(dir)).toBe(0);
   });
@@ -499,7 +508,7 @@ describe('upgrade --commit', () => {
     gitIn(dir, 'commit', '--quiet', '-am', 'current');
     const at = head();
     const r = await cli(dir, 'upgrade', '--commit');
-    expect(r).toEqual({ code: 0, out: [`upgraded factory ${VERSION} -> ${VERSION}: 0 written, 0 removed`, ...(await installedDoctor(dir)), 'nothing to commit'], err: [] });
+    expect(r).toEqual({ code: 0, out: [`upgraded factory ${VERSION} -> ${VERSION}: 0 written, 0 removed`, ...(await notesSince(VERSION)), ...(await installedDoctor(dir)), 'nothing to commit'], err: [] });
     expect(head()).toBe(at);
     expect(gitIn(dir, 'status', '--porcelain')).toBe('');
   });
@@ -559,7 +568,7 @@ describe('upgrade --commit', () => {
     const at = head();
     const r = await cli(dir, 'upgrade', '--commit');
     expect(r.code).toBe(1);
-    expect(r.out).toEqual([expect.stringMatching(new RegExp(`^upgraded factory ${OLD} -> ${VERSION}: `)), ...(await installedDoctor(dir))]);
+    expect(r.out).toEqual([expect.stringMatching(new RegExp(`^upgraded factory ${OLD} -> ${VERSION}: `)), ...(await notesSince(OLD)), ...(await installedDoctor(dir))]);
     expect(r.err).toHaveLength(1);
     const line = r.err[0] ?? '';
     expect(line).toContain(`upgraded factory ${OLD} -> ${VERSION}: `);
@@ -579,7 +588,7 @@ describe('upgrade --commit', () => {
     const r = await cli(dir, 'upgrade');
     expect(r.err).toEqual([]);
     expect(r.code).toBe(0);
-    expect(r.out).toEqual([`upgraded factory ${OLD} -> ${VERSION}: ${r.out[0]?.split(': ')[1] ?? ''}`, ...(await installedDoctor(dir))]);
+    expect(r.out).toEqual([`upgraded factory ${OLD} -> ${VERSION}: ${r.out[0]?.split(': ')[1] ?? ''}`, ...(await notesSince(OLD)), ...(await installedDoctor(dir))]);
     expect(r.out[0]).toEndWith(', 1 removed');
     expect(head()).toBe(at);
   });
@@ -593,7 +602,7 @@ describe('upgrade --commit', () => {
     const r = await cli(dir, 'upgrade');
     expect(r.err).toEqual([]);
     expect(r.code).toBe(0);
-    expect(r.out).toEqual([expect.stringMatching(/^upgraded factory /), ...(await installedDoctor(dir))]);
+    expect(r.out).toEqual([expect.stringMatching(/^upgraded factory /), ...(await notesSince(VERSION)), ...(await installedDoctor(dir))]);
   });
 
   for (const flags of [['--force', '--commit'], ['--commit', '--force']]) {
@@ -616,7 +625,7 @@ describe('upgrade runs the installed doctor', () => {
   // A release whose installed CLI is `cli` (the contract from source), so a test controls what the
   // freshly written `factory/cli.ts` does when upgrade runs it.
   const releaseWith = (cli: string): Origin => {
-    const files: ReleaseFiles = { cli: async () => cli, contract: installedContract };
+    const files: ReleaseFiles = { ...SOURCE_RELEASE, cli: async () => cli };
     return { kind: 'release', root: tmp, files };
   };
   async function cliFrom(origin: Origin, ...argv: string[]): Promise<Result> {
@@ -642,10 +651,11 @@ describe('upgrade runs the installed doctor', () => {
     expect(r.out[0]).toMatch(/: 1 written, 1 removed$/);
     const lines = await installedDoctor(dir);
     expect(lines).toContain('ok    config.json');
-    expect(r.out).toEqual([r.out[0] ?? '', ...lines]);
+    const notes = await notesSince(VERSION);
+    expect(r.out).toEqual([r.out[0] ?? '', ...notes, ...lines]);
 
     const again = await cli(dir, 'upgrade');
-    expect(again).toEqual({ code: 0, out: [`upgraded factory ${VERSION} -> ${VERSION}: 0 written, 0 removed`, ...lines], err: [] });
+    expect(again).toEqual({ code: 0, out: [`upgraded factory ${VERSION} -> ${VERSION}: 0 written, 0 removed`, ...notes, ...lines], err: [] });
   });
 
   test('AC1: doctor is the freshly written factory/cli.ts, run with process.execPath from the project root', async () => {
@@ -653,7 +663,7 @@ describe('upgrade runs the installed doctor', () => {
     const r = await cliFrom(releaseWith(stub), 'upgrade');
     expect(r.err).toEqual([]);
     expect(r.code).toBe(0);
-    expect(r.out).toEqual([expect.stringMatching(/: 1 written, 0 removed$/), `ok    stub ${JSON.stringify([process.execPath, await realpath(dir), ['doctor']])}`]);
+    expect(r.out).toEqual([expect.stringMatching(/: 1 written, 0 removed$/), ...(await notesSince(VERSION)), `ok    stub ${JSON.stringify([process.execPath, await realpath(dir), ['doctor']])}`]);
   });
 
   test('AC2: a FAIL exits 1, keeps the upgraded files and managed.json, and the last line names the summary', async () => {
@@ -663,7 +673,7 @@ describe('upgrade runs the installed doctor', () => {
     expect(r.code).toBe(1);
     expect(r.out[0]).toMatch(SUMMARY);
     expect(r.out).toContain(SAMPLE_FAIL);
-    expect(r.out.slice(1)).toEqual(await installedDoctor(dir));
+    expect(r.out.slice(1)).toEqual([...(await notesSince(VERSION)), ...(await installedDoctor(dir))]);
     expect(r.err).toEqual([`upgrade: ${r.out[0] ?? ''}, but doctor failed (1 FAIL line, exit 1)`]);
     expect(await Bun.file(join(dir, agent('beta'))).exists()).toBe(true);
     expect(await Bun.file(join(dir, agent('alpha'))).exists()).toBe(false);
@@ -712,7 +722,7 @@ describe('upgrade runs the installed doctor', () => {
     };
     const lines: string[] = [];
     await upgrade(join(dir, 'factory'), { force: false, stdout: (l) => lines.push(l), doctor: noted });
-    expect(lines.slice(1)).toEqual(['ok    config.json', 'note  factory/epics/wip.md: ## Members line 3 is malformed']);
+    expect(lines.slice(1)).toEqual([...(await notesSince(VERSION)), 'ok    config.json', 'note  factory/epics/wip.md: ## Members line 3 is malformed']);
   });
 
   test('AC6: a refusal or a usage error runs no doctor and prints only its one-line reason', async () => {
@@ -754,7 +764,7 @@ describe('upgrade --commit runs doctor before the commit (AC5)', () => {
     const r = await cli(dir, 'upgrade', '--commit');
     expect(r.err).toEqual([]);
     expect(r.code).toBe(0);
-    expect(r.out).toEqual([expect.stringMatching(/: 1 written, 1 removed$/), ...(await installedDoctor(dir)), `committed ${gitIn(dir, 'rev-parse', '--short', 'HEAD')}`]);
+    expect(r.out).toEqual([expect.stringMatching(/: 1 written, 1 removed$/), ...(await notesSince(VERSION)), ...(await installedDoctor(dir)), `committed ${gitIn(dir, 'rev-parse', '--short', 'HEAD')}`]);
   });
 
   test('a failing doctor: no commit, exit 1, and the last line says to commit by hand once doctor passes', async () => {
@@ -834,5 +844,111 @@ describe('protectedReason', () => {
       expect({ p, refused: protectedReason(p) !== null }).toEqual({ p, refused: true });
     for (const p of ['factory/cli.ts', 'factory/CONTRACT.md', '.claude/agents/factory-x.md', 'factory/rolesx.md', 'factory/epicsx.md'])
       expect({ p, why: protectedReason(p) }).toEqual({ p, why: null });
+  });
+});
+
+describe('the testing guide and the overlay notes (job 099)', () => {
+  test('AC1: init installs both, stamped, listed with matching hashes; doctor FAILs either when edited or missing; upgrade rewrites them', async () => {
+    expect((await cli(dir, 'init')).code).toBe(0);
+    const manifest = await manifestOf(dir);
+    for (const [rel, line] of [
+      ['factory/TESTING.md', testingStampLine()],
+      ['factory/UPGRADING.md', upgradingStampLine()],
+    ] as const) {
+      const body = await text(dir, rel);
+      expect(body.split('\n')[0]).toBe(line);
+      expect(line).toStartWith(`<!-- factory ${VERSION} · managed file, do not edit`);
+      expect(manifest.files[rel]).toBe(sha(body));
+    }
+    expect(await installedTesting()).toBe(await text(dir, 'factory/TESTING.md'));
+    expect(await installedUpgrading()).toBe(await text(dir, 'factory/UPGRADING.md'));
+    const ok = await cli(dir, 'doctor');
+    expect(ok.code).toBe(0);
+    expect(ok.out).toContain('ok    factory/TESTING.md');
+    expect(ok.out).toContain('ok    factory/UPGRADING.md');
+
+    await writeFile(join(dir, 'factory/TESTING.md'), 'edited\n');
+    await unlink(join(dir, 'factory/UPGRADING.md'));
+    const bad = await cli(dir, 'doctor');
+    expect(bad.code).toBe(1);
+    expect(bad.out).toContain('FAIL  factory/TESTING.md: changed (sha256 mismatch)');
+    expect(bad.out).toContain('FAIL  factory/UPGRADING.md: missing');
+
+    expect((await cli(dir, 'upgrade')).code).toBe(1);
+    const forced = await cli(dir, 'upgrade', '--force');
+    expect(forced.code).toBe(0);
+    expect(forced.out[0]).toMatch(/: 2 written, 0 removed$/);
+    expect(await text(dir, 'factory/TESTING.md')).toBe(await installedTesting());
+    expect(await text(dir, 'factory/UPGRADING.md')).toBe(await installedUpgrading());
+  });
+
+  test('AC2: init sets overlayReviewed to the installed version in a new config; an existing config stays byte-for-byte', async () => {
+    expect((await cli(dir, 'init')).code).toBe(0);
+    expect(parseConfig(JSON.parse(await text(dir, 'factory/config.json'))).overlayReviewed).toBe(VERSION);
+
+    const other = join(tmp, 'other');
+    const mine = '{"schema":"factory/v1","reviewers":["code"],"maxRound":2,"dashboard":{"settleAfterHours":24}}';
+    await writeAt(other, 'factory/config.json', mine);
+    expect((await cli(other, 'init')).code).toBe(0);
+    expect(await text(other, 'factory/config.json')).toBe(mine);
+  });
+
+  describe('upgrade prints the overlay notes between the old and new versions (AC4)', () => {
+    const NOTES = (newest: string): string =>
+      [
+        '# Overlay notes',
+        '',
+        'Preamble.',
+        '',
+        '## Unreleased',
+        '',
+        `## v${newest} (2026-12-01)`,
+        '',
+        '- Newest changed: check it.',
+        '',
+        '## v0.0.2 (2026-11-20)',
+        '',
+        '- Middle changed: check it.',
+        '',
+        '## v0.0.1 (2026-11-14)',
+        '',
+        '- Oldest changed.',
+        '',
+      ].join('\n');
+    const withNotes = (notes: string): Origin => ({ kind: 'release', root: tmp, files: { ...SOURCE_RELEASE, upgrading: async () => `${upgradingStampLine()}\n${notes}` } });
+    async function upgradeFrom(old: string, notes: string): Promise<Result> {
+      await writeAt(dir, 'factory/config.json', configWith(['alpha']));
+      expect((await cli(dir, 'init')).code).toBe(0);
+      const m = await manifestOf(dir);
+      await writeAt(dir, 'factory/managed.json', `${JSON.stringify({ ...m, version: old }, null, 2)}\n`);
+      const out: string[] = [];
+      const err: string[] = [];
+      const code = await run(['upgrade'], { root: join(dir, 'factory'), stdout: (l) => out.push(l), stderr: (l) => err.push(l) }, withNotes(notes));
+      return { code, out, err };
+    }
+
+    test('the sections newer than the old version, newest first, then the customize line', () => {
+      const lines = overlayNoteLines(NOTES('0.9.0').replace('0.0.2', '0.8.0').replace('0.0.1', '0.7.0'), '0.7.0', '0.9.0');
+      expect(lines).toEqual(['', '## v0.9.0 (2026-12-01)', '', '- Newest changed: check it.', '', '## v0.8.0 (2026-11-20)', '', '- Middle changed: check it.', '', CUSTOMIZE_LINE]);
+      expect(CUSTOMIZE_LINE).toContain('/factory customize');
+      expect(overlayNoteLines(NOTES('0.9.0'), '0.9.0', '0.9.0')).toEqual([]);
+    });
+
+    test('after the summary line, before doctor; the old version\'s own section is left out', async () => {
+      const r = await upgradeFrom('0.0.1', NOTES(VERSION));
+      expect(r.err).toEqual([]);
+      expect(r.code).toBe(0);
+      expect(r.out[0]).toMatch(new RegExp(`^upgraded factory 0\\.0\\.1 -> ${VERSION.replace(/\./g, '\\.')}: 1 written, 0 removed$`));
+      expect(r.out.slice(1, 11)).toEqual(['', `## v${VERSION} (2026-12-01)`, '', '- Newest changed: check it.', '', '## v0.0.2 (2026-11-20)', '', '- Middle changed: check it.', '', CUSTOMIZE_LINE]);
+      expect(r.out.join('\n')).not.toContain('Oldest changed');
+      expect(r.out.slice(11)).toEqual(await installedDoctor(dir));
+    });
+
+    test('no section newer than the old version: nothing beyond the summary and doctor', async () => {
+      const r = await upgradeFrom(VERSION, NOTES(VERSION));
+      expect(r.code).toBe(0);
+      expect(r.out).toEqual([`upgraded factory ${VERSION} -> ${VERSION}: 1 written, 0 removed`, ...(await installedDoctor(dir))]);
+      expect(r.out.join('\n')).not.toContain('/factory customize');
+    });
   });
 });

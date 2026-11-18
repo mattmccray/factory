@@ -218,6 +218,26 @@ describe('parseConfig: archive (job 045, AC6)', () => {
   });
 });
 
+describe('parseConfig: overlayReviewed (job 099, AC2)', () => {
+  test('accepts a release version X.Y.Z and keeps it; absent means none reviewed', () => {
+    expect(parseConfig({ ...base, overlayReviewed: '0.8.0' }).overlayReviewed).toBe('0.8.0');
+    expect(parseConfig({ ...base, overlayReviewed: '12.0.31' }).overlayReviewed).toBe('12.0.31');
+    expect('overlayReviewed' in parseConfig(base)).toBe(false);
+  });
+
+  test('rejects a "v" prefix, a short version, an empty string, a number, and null, in one line', () => {
+    for (const overlayReviewed of ['v0.8.0', '0.8', '', 'latest', '0.8.0-rc1', 8, 0.8, null, true, ['0.8.0']]) {
+      let message = '';
+      try {
+        parseConfig({ ...base, overlayReviewed });
+      } catch (e) {
+        message = e instanceof Error ? e.message : String(e);
+      }
+      expect({ overlayReviewed, message }).toEqual({ overlayReviewed, message: 'config: overlayReviewed must be a release version string X.Y.Z (no "v")' });
+    }
+  });
+});
+
 describe('parseEventInput', () => {
   test('accepts valid input', () => {
     expect(parseEventInput('agent.finished', { role: 'reviewer', key: 'ux', round: 1 })).toEqual({

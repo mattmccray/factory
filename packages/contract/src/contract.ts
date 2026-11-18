@@ -2,6 +2,7 @@
 // transition rules the CLI enforces before it appends. Dependency-free on purpose (`usage.ts` is
 // part of the contract, and pure).
 import type { Usage } from './usage';
+import { isReleaseVersion } from './upgrading';
 
 export type Stage = 'claimed' | 'spec' | 'build' | 'review' | 'approve' | 'needs-human' | 'merged' | 'abandoned';
 /** The stages a job is worked in: everything but `needs-human` and the terminal `merged` and `abandoned`. */
@@ -81,6 +82,7 @@ export interface Config {
   merge?: MergePolicy;
   archive?: ArchivePolicy; // absent: archiving is off
   epic?: EpicPolicy; // absent: maxParallel 3
+  overlayReviewed?: string; // the release (X.Y.Z) whose overlay notes were last reviewed; absent: none reviewed
 }
 
 /** How an epic schedules its members. `maxParallel` absent means `DEFAULT_MAX_PARALLEL`. */
@@ -248,7 +250,7 @@ export function noExtraKeys(obj: Record<string, unknown>, allowed: readonly stri
 
 export function parseConfig(raw: unknown): Config {
   if (!isRecord(raw)) throw new Error('config: must be a JSON object');
-  noExtraKeys(raw, ['schema', 'name', 'reviewers', 'maxRound', 'dashboard', 'gate', 'roles', 'merge', 'archive', 'epic'], 'config');
+  noExtraKeys(raw, ['schema', 'name', 'reviewers', 'maxRound', 'dashboard', 'gate', 'roles', 'merge', 'archive', 'epic', 'overlayReviewed'], 'config');
   if (raw.schema !== SCHEMA) throw new Error(`config: schema must be "${SCHEMA}"`);
   const { reviewers, maxRound, dashboard } = raw;
   if (!Array.isArray(reviewers) || reviewers.length === 0) throw new Error('config: reviewers must be a non-empty array');
@@ -271,7 +273,15 @@ export function parseConfig(raw: unknown): Config {
   if (raw.merge !== undefined) config.merge = parseMerge(raw.merge);
   if (raw.archive !== undefined) config.archive = parseArchive(raw.archive);
   if (raw.epic !== undefined) config.epic = parseEpic(raw.epic);
+  if (raw.overlayReviewed !== undefined) config.overlayReviewed = parseOverlayReviewed(raw.overlayReviewed);
   return config;
+}
+
+// Optional `overlayReviewed`: a release version `X.Y.Z` (no `v`), the form `managed.json`'s
+// `version` uses. The reason never echoes the value, so it stays one line.
+function parseOverlayReviewed(v: unknown): string {
+  if (typeof v !== 'string' || !isReleaseVersion(v)) throw new Error('config: overlayReviewed must be a release version string X.Y.Z (no "v")');
+  return v;
 }
 
 // Optional `epic`: only `maxParallel`, a positive integer (absent: 3).

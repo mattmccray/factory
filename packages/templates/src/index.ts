@@ -138,3 +138,23 @@ export function stampCli(bundle: string): string {
 export function stampContract(text: string): string {
   return `${contractStampLine()}\n${text}`;
 }
+
+/** The installed testing guide's stamp: an HTML comment, so it is the first line of `factory/TESTING.md`. */
+export function testingStampLine(): string {
+  return `<!-- factory ${VERSION} · managed file, do not edit: it is replaced on upgrade. This is the installed copy of the factory's testing guide; project rules go in the overlay: factory/config.json and factory/roles/<role>.md -->`;
+}
+
+/** The installed overlay notes' stamp: an HTML comment, so it is the first line of `factory/UPGRADING.md`. */
+export function upgradingStampLine(): string {
+  return `<!-- factory ${VERSION} · managed file, do not edit: it is replaced on upgrade. These are the overlay notes; review them with /factory customize, which edits the overlay: factory/config.json and factory/roles/<role>.md -->`;
+}
+
+/** Stamps the testing guide (`docs/testing.md`) for installation as `factory/TESTING.md`. */
+export function stampTesting(text: string): string {
+  return `${testingStampLine()}\n${text}`;
+}
+
+/** Stamps the overlay notes (`docs/upgrading.md`) for installation as `factory/UPGRADING.md`. */
+export function stampUpgrading(text: string): string {
+  return `${upgradingStampLine()}\n${text}`;
+}

@@ -7,6 +7,8 @@
 //   bin/factory.js      the factory CLI (packages/cli/src/release-main.ts, bundled)
 //   managed/cli.ts      the installed CLI `init` and `upgrade` write as `factory/cli.ts`, stamped
 //   managed/CONTRACT.md the installed contract they write as `factory/CONTRACT.md`, stamped
+//   managed/TESTING.md  the testing guide they write as `factory/TESTING.md`, stamped
+//   managed/UPGRADING.md the overlay notes they write as `factory/UPGRADING.md`, stamped
 //   andon/service.js    the Andon service (packages/andon-service/src/release-main.ts, bundled)
 //   andon/ui/           the built Andon UI
 //   CHANGELOG.md        the release's changelog (when the tree has one)
@@ -14,7 +16,7 @@
 // bundles to the same bytes.
 import { chmod, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
-import { BAKED_CLI, BAKED_CONTRACT, BAKED_DIR, SOURCE_ROOT, installedCli, installedContract } from '../packages/cli/src/bundle';
+import { BAKED_CLI, BAKED_CONTRACT, BAKED_DIR, BAKED_TESTING, BAKED_UPGRADING, SOURCE_ROOT, installedCli, installedContract, installedTesting, installedUpgrading } from '../packages/cli/src/bundle';
 
 /** The bundle's executable: the `bin` its `package.json` names. */
 export const BIN = 'bin/factory.js';
@@ -80,6 +82,8 @@ export async function buildBundle(out: string): Promise<string> {
   await mkdir(join(at, BAKED_DIR));
   await writeFile(join(at, BAKED_DIR, BAKED_CLI), await installedCli());
   await writeFile(join(at, BAKED_DIR, BAKED_CONTRACT), await installedContract());
+  await writeFile(join(at, BAKED_DIR, BAKED_TESTING), await installedTesting());
+  await writeFile(join(at, BAKED_DIR, BAKED_UPGRADING), await installedUpgrading());
   await spawn([process.execPath, 'run', 'build', '--outDir', join(at, UI_DIR), '--emptyOutDir'], join(SOURCE_ROOT, 'apps', 'andon-ui'), 'the Andon UI build');
   try {
     await writeFile(join(at, 'CHANGELOG.md'), await readFile(join(SOURCE_ROOT, 'CHANGELOG.md')));

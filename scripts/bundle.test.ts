@@ -65,7 +65,7 @@ describe('the bundle tree', () => {
     const pkg: unknown = JSON.parse(await readFile(join(bundle, 'package.json'), 'utf8'));
     expect(pkg).toMatchObject({ name: 'factory', version, bin: { factory: BIN } });
     const files = await listFiles(bundle);
-    for (const f of [BIN, SERVICE, `${UI_DIR}/index.html`, 'managed/cli.ts', 'managed/CONTRACT.md', 'CHANGELOG.md', 'package.json']) expect(files).toContain(f);
+    for (const f of [BIN, SERVICE, `${UI_DIR}/index.html`, 'managed/cli.ts', 'managed/CONTRACT.md', 'managed/TESTING.md', 'managed/UPGRADING.md', 'CHANGELOG.md', 'package.json']) expect(files).toContain(f);
     expect(files.some((f) => f.includes('node_modules'))).toBe(false);
     expect((await stat(join(bundle, BIN))).mode & 0o111).not.toBe(0);
     expect((await readFile(join(bundle, BIN), 'utf8')).startsWith('#!/usr/bin/env bun\n')).toBe(true);
@@ -99,9 +99,21 @@ describe('init and upgrade from the bundle (AC1, AC2)', () => {
     expect(Object.keys(want)).toContain('factory/managed.json');
     expect(Object.keys(want)).toContain('factory/cli.ts');
     expect(Object.keys(want)).toContain('factory/CONTRACT.md');
+    // Job 099: the testing guide and the overlay notes, stamped copies of the source docs.
+    const docs: ReadonlyArray<readonly [string, string]> = [
+      ['factory/TESTING.md', 'docs/testing.md'],
+      ['factory/UPGRADING.md', 'docs/upgrading.md'],
+    ];
+    for (const [rel, src] of docs) {
+      const installed = await readFile(join(fromBundle, rel), 'utf8');
+      const first = installed.split('\n')[0] ?? '';
+      expect(first).toStartWith(`<!-- factory ${version} · managed file, do not edit`);
+      expect(installed).toBe(`${first}\n${await readFile(join(SOURCE, src), 'utf8')}`);
+    }
     expect(await tree(fromBundle)).toEqual(want);
     const doctor = runIn(fromBundle, [process.execPath, 'factory/cli.ts', 'doctor']);
     expect(doctor.code).toBe(0);
+    for (const rel of ['factory/TESTING.md', 'factory/UPGRADING.md']) expect(doctor.out).toContain(`ok    ${rel}\n`);
   }, 60_000);
 
   test('AC2: upgrade from an older version replaces the managed core and manifest as a source upgrade does; the overlay is untouched', async () => {
