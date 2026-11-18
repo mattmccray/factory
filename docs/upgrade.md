@@ -60,13 +60,19 @@ factory init
 ```
 
 This writes the stamped skill and agents under `.claude/`, the self-contained `factory/cli.ts`,
-`factory/CONTRACT.md`, a default `factory/config.json` (only if there is none), and
+`factory/CONTRACT.md`, the testing guide `factory/TESTING.md`, the overlay notes
+`factory/UPGRADING.md`, a default `factory/config.json` (only if there is none; it records
+`overlayReviewed` at the installed version, so a fresh install has no notes to review), and
 `factory/managed.json`, and adds the runtime-state lines to `.gitignore`. Check the result with
 `bun factory/cli.ts doctor`, then commit it.
 
 To tailor the overlay (`factory/config.json` and `factory/roles/<role>.md`) after installing,
 run `/factory customize` (alias `/factory init`) in Claude Code: an interview that writes only the
-overlay, refuses changes that would break `factory/v1`, runs doctor, and commits the overlay.
+overlay, refuses changes that would break `factory/v1`, runs doctor, and commits the overlay. It
+points at `factory/TESTING.md`: expect many jobs running the gate at once on the machine, and
+make the project's tests hold up under that load (per-run ports and data directories, per-run
+names in shared instances, one printed retry in the full run only, and targeted checks the role
+overlays name).
 
 ## Upgrading a project
 
@@ -90,6 +96,26 @@ including when nothing changed: it prints its summary line, then doctor's lines.
 reports a `FAIL`, or the installed CLI doesn't run, upgrade exits 1 and its last line names the
 summary and says doctor failed. The upgraded files stay written (there is no rollback): fix what
 doctor names, then run `bun factory/cli.ts doctor` again. A refused upgrade runs no doctor.
+
+### Overlay notes
+
+Some releases change a default that a project's overlay works around or duplicates, or ask
+something new of its test setup. Each such release has a section in `factory/UPGRADING.md`
+(source `docs/upgrading.md`), newest first; most releases add none. After its summary line,
+`factory upgrade` prints every section newer than the version it replaced (read from the old
+`factory/managed.json`) and no newer than the new one, then a line saying to run
+`/factory customize` to review them; when there are none, it prints nothing extra.
+
+`/factory customize` then reads the unreviewed sections, those newer than `overlayReviewed` in
+`factory/config.json` (all of them when the key is absent, as in a project whose config predates
+it), compares each item with the project's actual overlay and test setup, and proposes the
+overlay edits one question at a time. A change outside the overlay (a test config, a script,
+code) is named for you to queue as its own job, never made. On finishing, it sets
+`overlayReviewed` to the installed version. Until then `factory doctor` prints one `note` line,
+`note  overlay notes since v<overlayReviewed>: <n>; run /factory customize`, never a `FAIL`.
+
+A job that changes such a default adds its item under `## Unreleased` in `docs/upgrading.md`;
+`bun run release` stamps that heading with the release's version and date (see below).
 
 Upgrade refuses if a managed file was edited locally. Move the change into the overlay
 (`factory/config.json` or `factory/roles/<role>.md`), then rerun with `--force` to restore the
@@ -153,7 +179,8 @@ Then cut the release, upgrade, and push:
 cd /path/to/factory          # this repo's root, on main, clean, with no job running
 bun install                  # refreshes the workspace links the gate and the bundle build use
 bun run release --dry-run    # optional: runs the gate, prints the next vX.Y.Z and its CHANGELOG.md section
-bun run release              # runs the gate here, writes the version and CHANGELOG.md, builds the bundle,
+bun run release              # runs the gate here, writes the version and CHANGELOG.md, stamps a non-empty
+                             # ## Unreleased in docs/upgrading.md with vX.Y.Z and the date, builds the bundle,
                              # then: chore(release): vX.Y.Z, tag vX.Y.Z, the bundle committed onto
                              # release, tag release-vX.Y.Z
 factory upgrade              # installs the release (the stamp and managed.json carry vX.Y.Z's version), then runs doctor

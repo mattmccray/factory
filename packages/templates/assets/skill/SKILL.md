@@ -754,8 +754,8 @@ idea into a brief, then queues it. Read [explore.md](explore.md) in this skill's
 follow it. It runs entirely in this session with the user; it spawns no agents.
 
 **`/factory customize`** (alias **`/factory init`**) — An interactive interview that tailors
-the project's overlay (`factory/config.json` and `factory/roles/<role>.md`), then runs doctor
-and commits it. Follow **Customize** below. It runs entirely in this session with the user; it
+the project's overlay (`factory/config.json` and `factory/roles/<role>.md`), first walking
+through any unreviewed overlay notes in `factory/UPGRADING.md`, then runs doctor and commits it. Follow **Customize** below. It runs entirely in this session with the user; it
 spawns no agents, claims no job, and never runs the `factory init` or `factory upgrade` installer.
 
 **`/factory next [words]`** — Under the lock, run **the backlog check** (if it stops you,
@@ -911,15 +911,31 @@ only this bookkeeping waits: name it to the user), and:
 
 `/factory customize` (or `/factory init`) writes only `factory/config.json` and
 `factory/roles/<role>.md`, the overlay. It never edits managed files (`.claude/**`,
-`factory/cli.ts`, `factory/CONTRACT.md`, `factory/managed.json`) or runtime state
-(`factory/jobs/`, `factory/.lock/`, `factory/.worktrees/`), and it writes no events.
+`factory/cli.ts`, `factory/CONTRACT.md`, `factory/TESTING.md`, `factory/UPGRADING.md`,
+`factory/managed.json`) or runtime state (`factory/jobs/`, `factory/.lock/`,
+`factory/.worktrees/`), and it writes no events. It never edits the project's test configs or code
+either: a change there is named for the user to queue as its own job, never made.
 
 **Do your homework first.** Read `factory/config.json` and save its exact bytes (you may need to put
 them back), every `factory/roles/*.md`, the contract (`factory/CONTRACT.md`, "`config.json`"
 and "Role overlays"), the project's instructions (`CLAUDE.md` or its equivalent), and how the
-project builds, tests, and checks itself. Run `bun factory/cli.ts doctor` once to see where the
-install stands. List the live jobs (every `factory/jobs/*/job.json` with a stage other than
-`merged`; read-only).
+project builds, tests, and checks itself. Read the testing guide, `factory/TESTING.md`, and the
+overlay notes, `factory/UPGRADING.md` (either may be missing in an older install). Run
+`bun factory/cli.ts doctor` once to see where the install stands; its `overlay notes` line counts
+the unreviewed sections. List the live jobs (every `factory/jobs/*/job.json` with a stage other
+than `merged`; read-only).
+
+**Review the overlay notes first.** The installed version is `factory/managed.json`'s `version`.
+The unreviewed sections of `factory/UPGRADING.md` are those newer than `config.json`'s
+`overlayReviewed` (every section when the key is absent; a `## Unreleased` section counts as newer
+than every release). For each item in them, oldest section first, compare what it says with the
+project's actual overlay (`config.json` and every role file) and its test setup, and propose the
+concrete overlay edit it calls for (the line to drop, keep, or add, in which file), or say it
+needs nothing here and why. Ask about one item at a time, with your recommended answer. A change
+the item calls for outside the overlay (a test config, a script, code) is named for the user to
+queue as its own job, never made here. On finishing the pass (also when there was nothing
+unreviewed), set `overlayReviewed` to the installed version, along with the rest of the agreed
+overlay.
 
 **Interview.** Use the same discipline as `explore`: ask **one question at a time**, in prose,
 each with your **recommended answer** and the reason for it. Facts are yours to find; decisions
@@ -932,7 +948,16 @@ are facts; which of them gate a merge is a decision). Cover only the v1 overlay,
    coverage, security, contract).
 3. `maxRound` — the default review budget for a new job.
 4. `dashboard.settleAfterHours` — how long a merged job stays in the Merged column.
-5. `gate` — the shell commands, in order, that must all exit 0; or no gate.
+5. `gate` — the shell commands, in order, that must all exit 0; or no gate. Tell the user to
+   expect many jobs running the gate at once on this machine (builders, reviewers, and approvers
+   of several jobs, and other projects), and point at `factory/TESTING.md`. Then ask the
+   project-side questions it raises, one at a time: does each test run get its own ports and
+   data directories (temp and artifact directories too)? does any test share an instance (a
+   database, a server, a queue), and does it use per-run names there? does the full run retry a
+   failed test once and print the ones that needed it, and do targeted runs never retry? which
+   targeted checks (one test file, one package's tests, the typecheck, the lint) should the
+   builder and reviewer overlays name? The targeted checks go into those role files; a missing
+   per-run port, directory, name, or retry is project work, named for the user to queue.
 6. `merge.target` — the branch jobs are based on and merge into: `current` (the default: the
    branch the main checkout is on when a job is claimed) or a branch name such as `develop`.
    No `merge` key keeps `current`.
@@ -957,7 +982,11 @@ beyond `merge.target` such as squashing, PRs, or pushing, conditional reviewers)
 breaks one is refused: tell the user which rule and why, and ask again. Nothing is written for it.
 - No key outside v1. `config.json` holds only `schema` (`"factory/v1"`), `name`, `reviewers`,
   `maxRound`, `dashboard` (only `settleAfterHours`), `gate`, `merge` (only `target`), `archive`
-  (only `enabled`), `epic` (only `maxParallel`), and `roles`.
+  (only `enabled`), `epic` (only `maxParallel`), and `roles`, plus `overlayReviewed`, which only
+  the overlay-notes review sets.
+- `overlayReviewed`, when present, is a release version string `X.Y.Z` with no `v` (the form
+  `factory/managed.json`'s `version` uses). It is only ever set to the installed version, on
+  finishing the review pass; never another version, never an empty string, and never removed.
 - `name`, when present, is a string of 1–64 characters (Unicode code points) with no leading or
   trailing whitespace and no control characters; spaces, punctuation, and non-ASCII are fine.
   No name means leaving the key out, never an empty string.
@@ -996,7 +1025,7 @@ breaks one is refused: tell the user which rule and why, and ask again. Nothing 
 
 **Write.** Once the user agrees to the whole set, write `factory/config.json` (two-space
 JSON: `schema` first, then `name` first among the keys after `schema` when it is set, then the
-other keys in the order above) and the agreed role files, and delete any role file the user
+other keys in the order above, then `overlayReviewed` last) and the agreed role files, and delete any role file the user
 agreed to drop. Write nothing else.
 
 **Doctor last.** Run `bun factory/cli.ts doctor` from the repo root.

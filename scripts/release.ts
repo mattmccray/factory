@@ -2,7 +2,8 @@
 // Root tooling run by a human as promotion's first step, never a `factory` command and never run
 // inside a job. It reads git history only (never job state), computes the next version from the
 // Conventional Commits on `main`'s first-parent history since the newest `v*` tag, writes it into
-// every `package.json`, prepends a section to `CHANGELOG.md`, commits `chore(release): vX.Y.Z`,
+// every `package.json`, prepends a section to `CHANGELOG.md`, stamps a non-empty `## Unreleased`
+// section of `docs/upgrading.md` (the overlay notes) with the version and date, commits `chore(release): vX.Y.Z`,
 // and tags `vX.Y.Z` (annotated). It then commits the release bundle (scripts/bundle.ts) onto the
 // `release` branch with git plumbing, never moving the checkout, and tags that commit
 // `release-vX.Y.Z` (annotated). After the refusals and before any write, it runs the gate from
@@ -10,7 +11,7 @@
 // job gate runs; the tree is clean, so it is `HEAD`), in order, stopping at the first failing
 // command: a red gate refuses with `gate is red: <command>` and writes nothing. `--dry-run` runs
 // the gate too, then prints the version and section: it builds no bundle and writes nothing. A real
-// run then writes the new versions and `CHANGELOG.md` into the checkout and builds the bundle from
+// run then writes the new versions, `CHANGELOG.md`, and `docs/upgrading.md` (when stamped) into the checkout and builds the bundle from
 // the checkout into a temp dir, so the bundle carries them. A failed build restores exactly the
 // files the release wrote (`git checkout -- <paths>`, and removes a `CHANGELOG.md` it created) and
 // exits 1 with a one-line reason: no commit, no tag, no `release` change. With no `gate` in
@@ -122,6 +123,25 @@ export function prependChangelog(existing: string | null, section: string): stri
   const at = existing.startsWith('## ') ? 0 : newline === -1 ? -1 : newline + 1;
   if (at === -1) return `${existing.trimEnd()}\n\n${section}`; // no section yet: after the preamble
   return `${existing.slice(0, at)}${section}\n${existing.slice(at)}`;
+}
+
+/** The overlay notes' source (installed as `factory/UPGRADING.md`), and its pending section's heading. */
+export const UPGRADING = 'docs/upgrading.md';
+const UNRELEASED = /^## Unreleased[ \t]*$/m;
+
+/**
+ * `docs/upgrading.md` with its `## Unreleased` section stamped `## vX.Y.Z (YYYY-MM-DD)` and a fresh,
+ * empty `## Unreleased` heading put above it; or null (leave the file unchanged) when there is no
+ * `## Unreleased` heading or its section, up to the next `## ` heading, holds only whitespace.
+ */
+export function stampUnreleased(text: string, version: string, date: string): string | null {
+  const m = UNRELEASED.exec(text);
+  if (m === null) return null;
+  const bodyStart = m.index + m[0].length;
+  const next = text.indexOf('\n## ', bodyStart);
+  const body = next === -1 ? text.slice(bodyStart) : text.slice(bodyStart, next);
+  if (body.trim() === '') return null;
+  return `${text.slice(0, m.index)}## Unreleased\n\n## v${version} (${date})${text.slice(bodyStart)}`;
 }
 
 /** Rewrites only the top-level `"version"` value of a 2-space-indented `package.json`. */
@@ -388,7 +408,13 @@ function redCommand(tree: string, commands: readonly string[], run: RunGate): st
   return null;
 }
 
-/** Checks the built bundle is a package `bun add -g` can link: its `package.json` has `bin.factory`. */
+/** The managed files the bundle bakes (scripts/bundle.ts), which `init` and `upgrade` install from it. */
+const BAKED = ['managed/cli.ts', 'managed/CONTRACT.md', 'managed/TESTING.md', 'managed/UPGRADING.md'];
+
+/**
+ * Checks the built bundle is a package `bun add -g` can link (its `package.json` has
+ * `bin.factory`) that carries every baked managed file.
+ */
 function checkBundle(out: string): void {
   let pkg: unknown;
   try {
@@ -399,6 +425,7 @@ function checkBundle(out: string): void {
   const bin = typeof pkg === 'object' && pkg !== null && 'bin' in pkg ? pkg.bin : undefined;
   const factory = typeof bin === 'object' && bin !== null && 'factory' in bin ? bin.factory : undefined;
   if (typeof factory !== 'string') throw new Error('the bundle\'s package.json has no bin.factory');
+  for (const file of BAKED) if (!existsSync(join(out, file))) throw new Error(`the bundle has no ${file}`);
 }
 
 /** Every file under `dir`, `/`-separated and sorted. */
@@ -465,7 +492,8 @@ export function release(repo: string, opts: ReleaseOptions): { code: number; out
     if (git(repo, 'tag', '--list', tag).trim() !== '') return { code: 1, out: `${notes}release refused: tag ${tag} already exists\n` };
     const bundleTag = releaseTag(version);
     if (git(repo, 'tag', '--list', bundleTag).trim() !== '') return { code: 1, out: `${notes}release refused: tag ${bundleTag} already exists\n` };
-    const section = formatSection(version, opts.today ?? localDate(new Date()), entries);
+    const today = opts.today ?? localDate(new Date());
+    const section = formatSection(version, today, entries);
     const head = `${tag}${base === null ? ' (baseline: no v* tag yet, no bump)' : ` (from ${base.tag})`}\n`;
 
     let gate: string[] | null;
@@ -486,6 +514,9 @@ export function release(repo: string, opts: ReleaseOptions): { code: number; out
     });
     const changelog = join(repo, 'CHANGELOG.md');
     writes.push(['CHANGELOG.md', prependChangelog(existsSync(changelog) ? readFileSync(changelog, 'utf8') : null, section)]);
+    const upgrading = join(repo, UPGRADING);
+    const stamped = existsSync(upgrading) ? stampUnreleased(readFileSync(upgrading, 'utf8'), version, today) : null;
+    if (stamped !== null) writes.push([UPGRADING, stamped]);
 
     // The gate runs in the checkout, from its root, before the first write. A dry run stops after it.
     if (gate !== null) {
@@ -494,8 +525,8 @@ export function release(repo: string, opts: ReleaseOptions): { code: number; out
     }
     if (opts.dryRun) return { code: 0, out: `${head}${notes}${gateLine}dry run: nothing written\n\n${section}` };
 
-    // The versions and CHANGELOG.md are written into the checkout, then the bundle is built from it
-    // into a temp dir, so it carries them. A failed build restores exactly those writes.
+    // The versions, CHANGELOG.md, and the stamped overlay notes are written into the checkout, then
+    // the bundle is built from it into a temp dir, so it carries them. A failed build restores exactly those writes.
     const paths = writes.map(([path]) => path);
     const tracked = new Set(git(repo, 'ls-files', '-z', '--', ...paths).split('\0').filter(Boolean));
     const work = mkdtempSync(join(tmpdir(), 'factory-release-'));

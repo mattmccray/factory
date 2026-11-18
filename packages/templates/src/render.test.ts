@@ -660,6 +660,49 @@ describe('the customize interview in SKILL.md', () => {
     expect(write).toContain('`schema` first, then `name` first among the keys after `schema`');
   });
 
+  test('job 099 AC6: the overlay-notes review pass, overlayReviewed, the never-edit list, and the testing questions', () => {
+    const raw = section();
+    const s = flat(raw);
+    // overlayReviewed among the v1 keys, with its refusal rule and its place in the write order
+    expect(s).toContain('`epic` (only `maxParallel`), and `roles`, plus `overlayReviewed`, which only the overlay-notes review sets');
+    expect(s).toContain('`overlayReviewed`, when present, is a release version string `X.Y.Z` with no `v`');
+    expect(s).toContain('only ever set to the installed version, on finishing the review pass');
+    const write = flat(raw.slice(raw.indexOf('**Write.**'), raw.indexOf('**Doctor last.**')));
+    expect(write).toContain('then `overlayReviewed` last');
+    // the review pass
+    const review = flat(raw.slice(raw.indexOf('**Review the overlay notes first.**'), raw.indexOf('**Interview.**')));
+    expect(review).not.toBe('');
+    for (const phrase of [
+      "The installed version is `factory/managed.json`'s `version`",
+      'unreviewed sections of `factory/UPGRADING.md` are those newer than `config.json`\'s `overlayReviewed`',
+      'every section when the key is absent',
+      "the project's actual overlay (`config.json` and every role file) and its test setup",
+      'propose the concrete overlay edit',
+      'one item at a time',
+      'named for the user to queue as its own job, never made here',
+      'set `overlayReviewed` to the installed version',
+    ]) {
+      expect({ phrase, stated: review.includes(phrase) }).toEqual({ phrase, stated: true });
+    }
+    // never edited
+    for (const path of ['`factory/TESTING.md`', '`factory/UPGRADING.md`']) {
+      const never = flat(raw.slice(raw.indexOf('It never edits managed files'), raw.indexOf('**Do your homework first.**')));
+      expect({ path, never: never.includes(path) }).toEqual({ path, never: true });
+    }
+    // the testing guide, heavy parallelism, and the project-side questions
+    const gate = flat(raw.slice(raw.indexOf('\n5. `gate` — '), raw.indexOf('\n6. ')));
+    for (const phrase of [
+      '`factory/TESTING.md`',
+      'expect many jobs running the gate at once',
+      'its own ports and data directories',
+      'share an instance',
+      'retry a failed test once',
+      'targeted checks',
+    ]) {
+      expect({ phrase, asked: gate.includes(phrase) }).toEqual({ phrase, asked: true });
+    }
+  });
+
   test('AC5: the customize section stays neutral for several configs', () => {
     const BANNED = ['Minerva', 'Andon', 'andon', 'packages/', 'apps/', 'bun run test', 'bun run check', 'here:'];
     for (const reviewers of [['alpha', 'beta-2'], ['q'], ['zeta', 'eta-1', 'theta']]) {

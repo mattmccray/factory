@@ -410,3 +410,78 @@ describe('doctor: epic plans (job 052, AC6)', () => {
     ]);
   });
 });
+
+describe('doctor: overlay notes (job 099, AC2, AC5)', () => {
+  const NOTES = [
+    '<!-- factory 0.9.0 · managed file -->',
+    '# Overlay notes',
+    '',
+    '## Unreleased',
+    '',
+    '## v0.9.0 (2026-12-01)',
+    '',
+    '- Nine.',
+    '',
+    '## v0.8.0 (2026-11-20)',
+    '',
+    '- Eight.',
+    '',
+    '## v0.7.0 (2026-11-14)',
+    '',
+    '- Seven.',
+    '',
+  ].join('\n');
+  const writeNotes = (text: string = NOTES): Promise<void> => writeFile(join(root, 'UPGRADING.md'), text);
+  const noteLines = (out: string[]): string[] => out.filter((l) => l.includes('overlay notes'));
+
+  test('sections newer than overlayReviewed: one note line with the count and /factory customize, exit 0', async () => {
+    await writeNotes();
+    await writeConfig({ ...CONFIG, overlayReviewed: '0.7.0' });
+    const r = await doctor();
+    expect(r.code).toBe(0);
+    expect(noteLines(r.out)).toEqual(['note  overlay notes since v0.7.0: 2; run /factory customize']);
+    expect(r.out.some((l) => l.startsWith('FAIL'))).toBe(false);
+  });
+
+  test('overlayReviewed absent: the count covers every section, and the line says they are unreviewed', async () => {
+    await writeNotes();
+    const r = await doctor();
+    expect(r.code).toBe(0);
+    expect(noteLines(r.out)).toEqual(['note  overlay notes unreviewed (no overlayReviewed in config.json): 3; run /factory customize']);
+  });
+
+  test('a non-empty Unreleased section counts as newer than every release', async () => {
+    await writeNotes(NOTES.replace('## Unreleased\n', '## Unreleased\n\n- Pending.\n'));
+    await writeConfig({ ...CONFIG, overlayReviewed: '0.9.0' });
+    expect(noteLines((await doctor()).out)).toEqual(['note  overlay notes since v0.9.0: 1; run /factory customize']);
+  });
+
+  test('a count of 0, or no factory/UPGRADING.md: no line', async () => {
+    await writeConfig({ ...CONFIG, overlayReviewed: '0.9.0' });
+    await writeNotes();
+    const reviewed = await doctor();
+    expect(reviewed.code).toBe(0);
+    expect(noteLines(reviewed.out)).toEqual([]);
+    await rm(join(root, 'UPGRADING.md'));
+    await writeConfig(CONFIG);
+    const none = await doctor();
+    expect(none.out).toEqual(['ok    config.json', 'ok    gate slots: 2 (default)', 'note  unstamped install: no managed.json, hash checks skipped']);
+  });
+
+  test('a factory/UPGRADING.md that resolves outside the repo is never read', async () => {
+    await writeFile(join(tmp, 'outside.md'), NOTES);
+    await symlink(join(tmp, 'outside.md'), join(root, 'UPGRADING.md'));
+    expect(noteLines((await doctor()).out)).toEqual([]);
+  });
+
+  test('a malformed overlayReviewed FAILs config.json in one line, and no note line is printed', async () => {
+    await writeNotes();
+    for (const overlayReviewed of ['v0.8.0', '0.8', '', 8]) {
+      await writeConfig({ ...CONFIG, overlayReviewed });
+      const r = await doctor();
+      expect(r.code).toBe(1);
+      expect(r.out[0]).toBe('FAIL  config.json: config: overlayReviewed must be a release version string X.Y.Z (no "v")');
+      expect(noteLines(r.out)).toEqual([]);
+    }
+  });
+});

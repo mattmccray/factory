@@ -23,3 +23,5 @@ export type { Peer, Peers } from './peers';
 export { MACHINE_NAME, addPeer, isMachineName, machineName, normalizePeerUrl, parsePeers, peerLabel, peersPath, peersText, readPeers, removePeer } from './peers';
 export type { GateConfig, GateHolder, GateSlots } from './gateslots';
 export { DEFAULT_GATE_SLOTS, gateConfigPath, gateHolderText, gateSlotsDir, parseGateConfig, parseGateHolder, readGateConfig } from './gateslots';
+export type { UpgradingSection } from './upgrading';
+export { RELEASE_VERSION, compareVersions, isNewerThan, isReleaseVersion, parseUpgrading, upgradingNotes } from './upgrading';
