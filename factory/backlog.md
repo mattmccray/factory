@@ -9,4 +9,4 @@ One feature per line — what "done" looks like, not the history. Add lines with
 
 Lines are in dependency order. Fuzzy ones should go through `/factory explore` first.
 
-- [ ] Testing that holds up on a busy machine — `factory gate` queues full gate runs machine-wide, a red approver gate goes back to the builder, the templates teach load-proof tests and fewer full runs, and upgrades tell projects what to review in their overlay — epic: factory/epics/gate-under-load.md
+- [x] Testing that holds up on a busy machine — `factory gate` queues full gate runs machine-wide, a red approver gate goes back to the builder, the templates teach load-proof tests and fewer full runs, and upgrades tell projects what to review in their overlay — epic: factory/epics/gate-under-load.md → epic gate-under-load
