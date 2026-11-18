@@ -1,6 +1,7 @@
 # A red gate at the approver goes back to the builder
 
-- Status: ready
+- Status: done
+- Job: 097-gate-red-rework (merged 25c9664 via epic gate-under-load, 2026-11-18)
 - Sources: epic `gate-under-load` (factory/epics/gate-under-load.md); Bugzai's
   `docs/guides/testing-with-the-factory.md`, section 5 (the change request); brief
   `merge-conflict-rework` (job 051, the shape this follows); an analysis of the factory runs in

@@ -1,6 +1,7 @@
 # Tell projects what to review in their overlay after an upgrade
 
-- Status: ready
+- Status: done
+- Job: 099-upgrade-overlay-notes (merged 0ba8673 via epic gate-under-load, 2026-11-18)
 - Sources: epic `gate-under-load` (factory/epics/gate-under-load.md); the explore session of
   2026-11-18 (Matt: "after I run the factory upgrade for them, [they need] to figure out what
   updates they need to do in their own customization pass"; "guide the agents when they

@@ -1,6 +1,7 @@
 # Tests and gate runs that hold up on a busy machine
 
-- Status: ready
+- Status: done
+- Job: 098-test-discipline (merged a77dfd3 via epic gate-under-load, 2026-11-18)
 - Sources: epic `gate-under-load` (factory/epics/gate-under-load.md); Bugzai's
   `docs/guides/testing-with-the-factory.md` and its role overlays (`factory/roles/*.md`); an
   analysis of the factory runs in Bugzai (97 jobs) and Customer Portal (72 jobs); briefs

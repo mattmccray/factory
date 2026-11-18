@@ -1,6 +1,7 @@
 # Testing that holds up on a busy machine
 
-- Status: ready
+- Status: done
+- Landed: 8a5d6fb (2026-11-18)
 - Sources: the explore request of 2026-11-18; Bugzai's `docs/guides/testing-with-the-factory.md`
   (bugzai-lite) and its role overlays; an analysis of the factory runs in Bugzai (97 jobs) and
   Customer Portal (mobile.client, 72 jobs); brief `merge-conflict-rework` (the shape for a red

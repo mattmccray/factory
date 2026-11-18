@@ -1,6 +1,7 @@
 # Run the gate through a machine-wide queue
 
-- Status: ready
+- Status: done
+- Job: 096-gate-queue (merged cda2809 via epic gate-under-load, 2026-11-18)
 - Sources: epic `gate-under-load` (factory/epics/gate-under-load.md); Bugzai's
   `docs/guides/testing-with-the-factory.md`, "A machine-wide queue for full runs", and its
   `scripts/e2e-slots.ts`; Customer Portal's `scripts/test-cap.ts` (job 042, `FP_TEST_CAP`);
