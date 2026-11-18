@@ -6,7 +6,7 @@ import { JOB_STRETCH_ENDS, JOB_STRETCH_STARTS, isAgentId, readUsage, stretchUsag
 import type { Usage, UsageTotal } from './usage';
 
 export type ReviewState = 'PASS' | 'CHANGES' | 'pending';
-export type Decision = 'APPROVE' | 'ESCALATE' | 'APPROVE (human)';
+export type Decision = 'APPROVE' | 'ESCALATE' | 'REWORK' | 'APPROVE (human)';
 /** Why a job is (or was last) in `needs-human`. */
 export type StoppedBy = 'escalated' | 'merge-failed';
 
@@ -63,6 +63,7 @@ export interface JobSnapshot {
   history: { round: number; reviews: Record<string, ReviewState> }[];
   reworks: number;
   conflicts: number; // merge.conflicted events in the log; 0 when none (readers treat a missing key as 0)
+  gateFailures: number; // gate.failed events in the log; 0 when none (readers treat a missing key as 0)
   decision: Decision | null;
   note: string;
   stoppedBy: StoppedBy | null; // set by job.escalated / merge.failed; reset by job.reworked
@@ -192,7 +193,7 @@ function apply(s: JobSnapshot, e: FactoryEvent, ctx: Ctx): void {
       // round never listed, closes its span but leaves the chips alone.
       if (e.role === 'reviewer' && key !== null && (verdict === 'PASS' || verdict === 'CHANGES')) {
         if (round === s.round && Object.hasOwn(s.reviews, key)) s.reviews[key] = verdict;
-      } else if (e.role === 'approver' && (verdict === 'APPROVE' || verdict === 'ESCALATE')) {
+      } else if (e.role === 'approver' && (verdict === 'APPROVE' || verdict === 'ESCALATE' || verdict === 'REWORK')) {
         s.decision = verdict;
       }
       return;
@@ -220,6 +221,16 @@ function apply(s: JobSnapshot, e: FactoryEvent, ctx: Ctx): void {
       // reworks, and session stay; no agent runs during a merge, so no span closes. The decision
       // approved work the resolution has since changed: the next approver run sets it again.
       s.conflicts += 1;
+      s.maxRound = s.round + 2;
+      s.note = e.reason;
+      s.decision = null;
+      enterStage(s, 'build', e.ts);
+      return;
+    case 'gate.failed':
+      // The approver's REWORK on a red gate: back to the same builder, as merge.conflicted does,
+      // with its own count. No span closes; stoppedBy/stoppedFrom, reworks, conflicts, and
+      // session stay. The REWORK is spent: the next approver run sets the decision again.
+      s.gateFailures += 1;
       s.maxRound = s.round + 2;
       s.note = e.reason;
       s.decision = null;
@@ -275,6 +286,7 @@ export function project(events: FactoryEvent[]): JobSnapshot {
     history: [],
     reworks: 0,
     conflicts: 0,
+    gateFailures: 0,
     decision: null,
     note: '',
     stoppedBy: null,

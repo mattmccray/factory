@@ -76,7 +76,7 @@ export async function readVerdict(path: string, allowed: readonly string[]): Pro
 }
 
 const REVIEW_VERDICTS: readonly Verdict[] = ['PASS', 'CHANGES'];
-const DECISION_VERDICTS: readonly Verdict[] = ['APPROVE', 'ESCALATE'];
+const DECISION_VERDICTS: readonly Verdict[] = ['APPROVE', 'ESCALATE', 'REWORK'];
 
 // For a finishing reviewer/approver, the verdict is read from the agent's file, never supplied.
 async function withVerdict(root: string, id: string, input: EventInput): Promise<EventInput> {
