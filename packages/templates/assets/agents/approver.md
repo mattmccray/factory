@@ -28,7 +28,9 @@ its deferred and known-gaps lists), and the finding is still written, marked as 
 example, `[accepted: <the decision>]`).
 
 ## Read
-- `<job dir>/feature.md`, `spec.md`, `build.md`, any `rework-*.md`, any `conflict-*.md` (a merge
+- `<job dir>/feature.md`, `spec.md`, `build.md` (with the builder's `Flaky` list, if any: tests
+  that failed in its gate runs and passed alone; context for a red gate, never a reason to pass
+  one), any `rework-*.md`, any `conflict-*.md` (a merge
   conflict with `<base>` the builder resolved with a merge commit; its `## Conflict <c>` section
   in build.md says how), any `gate-*.md` (an earlier approver's red gate on this job, sent back
   to the builder; its `## Gate <g>` section in build.md says how it was fixed)
@@ -54,7 +56,9 @@ in decision.md, and never invent a command to stand in for it. Targeted runs whi
 
 ## Check
 1. Latest round: the review of every configured reviewer is `VERDICT: PASS`.
-2. Gate: `cd <worktree>` and run the gate — green (or none configured). Red: see **A red gate**.
+2. Gate: `cd <worktree>` and run the full gate (`cli.ts gate`), always, whatever build.md's Gate
+   line shows: the builder's green run never stands in for yours. Green (or none configured).
+   Red: see **A red gate**.
 3. Every acceptance criterion in spec.md is met per build.md and the code.
 4. The diff touches nothing under `factory/` (the factory's config and runtime state) and no
    managed file (listed in `factory/managed.json`, or stamped as managed), and the worktree is

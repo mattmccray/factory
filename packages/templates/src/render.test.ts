@@ -689,13 +689,17 @@ describe('the customize interview in SKILL.md', () => {
     // Job 097 (a red gate goes back to the builder) updated the builder and approver hashes: the
     // approver gains REWORK, "A red gate", and the Gate failure and Flaky sections; the builder
     // gains "A gate note"; both read any `gate-*.md`.
+    // Job 098 (test discipline) updated the spec-writer, builder, approver, and reviewer hashes:
+    // the builder gains the gate-run discipline, the Gate line's commit, "Writing tests", and "When
+    // the gate fails"; reviewers default to targeted checks and block rule-breaking tests; the
+    // spec-writer forbids speed budgets; the approver always runs the full gate and reads `Flaky`.
     const before: Record<string, string> = {
       [EXPLORE]: 'c62fbd462cc7333e239883a489b2f0fe1d322f460a4dc1f52881c8226fffcde5',
-      [agent('spec-writer')]: '4ca6cf38763a8ee24cf0825e61c336c0dd4708cecf0228132e8ce111bac94c10',
-      [agent('builder')]: 'b74d7e24f1046ef87da01f0552bb8095a61ee364027a27537702bb249b256597',
-      [agent('approver')]: 'f80fe9bb5d2e3cab5f6d5281544987b58418a7bf485ede92511666511be707f7',
-      [agent('alpha')]: 'c5e6576a2b4346920ce1242f2cebfcc1b8d8a7471a91d75eeecd368a6239d643',
-      [agent('beta-2')]: '0c95b4e158d0f0069c6a01253415858a026f958a15003a9c20c5aa8e947859ce',
+      [agent('spec-writer')]: 'b837c180db6b5f9680c4727b475151168897363a2cd6530a97e496304d779437',
+      [agent('builder')]: '7c21477353dae0742c6d7c0846462216ae547de3f8c5978a9ed50013e31881d3',
+      [agent('approver')]: '4395fa1a04660f93a466ea3b1562005a56fbe87cc0194336e34d6b627231ca9a',
+      [agent('alpha')]: 'bc0f32e0690402d24285ee952fb5d30ae155ac2594895f252f46246716b3828b',
+      [agent('beta-2')]: '018a753eef9690b88c8114f59f040c690b177acfd7cfc5d8bd64960b618beeda',
     };
     const { files } = renderClaudeCode({ config: config() });
     const now: Record<string, string> = {};
@@ -761,13 +765,14 @@ describe('per-role model from config.roles', () => {
     // Job 087 updated the spec-writer hash (`rework-*.md` is binding; the open-item format).
     // Job 096 updated the builder, approver, and reviewer hashes ("The gate" runs `cli.ts gate`).
     // Job 097 updated the builder and approver hashes (REWORK, a gate note, and `gate-*.md` reads).
+    // Job 098 updated the spec-writer, builder, approver, and reviewer hashes (test discipline).
     const before: Record<string, string> = {
       [EXPLORE]: 'c62fbd462cc7333e239883a489b2f0fe1d322f460a4dc1f52881c8226fffcde5',
-      [agent('spec-writer')]: '4ca6cf38763a8ee24cf0825e61c336c0dd4708cecf0228132e8ce111bac94c10',
-      [agent('builder')]: 'b74d7e24f1046ef87da01f0552bb8095a61ee364027a27537702bb249b256597',
-      [agent('approver')]: 'f80fe9bb5d2e3cab5f6d5281544987b58418a7bf485ede92511666511be707f7',
-      [agent('alpha')]: 'c5e6576a2b4346920ce1242f2cebfcc1b8d8a7471a91d75eeecd368a6239d643',
-      [agent('beta-2')]: '0c95b4e158d0f0069c6a01253415858a026f958a15003a9c20c5aa8e947859ce',
+      [agent('spec-writer')]: 'b837c180db6b5f9680c4727b475151168897363a2cd6530a97e496304d779437',
+      [agent('builder')]: '7c21477353dae0742c6d7c0846462216ae547de3f8c5978a9ed50013e31881d3',
+      [agent('approver')]: '4395fa1a04660f93a466ea3b1562005a56fbe87cc0194336e34d6b627231ca9a',
+      [agent('alpha')]: 'bc0f32e0690402d24285ee952fb5d30ae155ac2594895f252f46246716b3828b',
+      [agent('beta-2')]: '018a753eef9690b88c8114f59f040c690b177acfd7cfc5d8bd64960b618beeda',
     };
     for (const c of [config(), config({ roles: {} }), config({ roles: { builder: { runner: 'claude' } } })]) {
       const { files } = renderClaudeCode({ config: c });
@@ -2126,7 +2131,8 @@ describe('a red gate at the approver goes back to the builder (job 097)', () => 
       expect(sec).toContain('`<job dir>/gate-<g>.md`');
       expect(sec).toContain('its `## Gate failure` section holds the facts');
       expect(sec).toContain('Never skip, weaken, or delete a test or a gate command to turn the gate green.');
-      inOrder(sec, ['Read the note', 'Fix the cause', 'Run the gate', 'Commit the fix', 'Add a `## Gate <g>` section to `build.md`']);
+      // Job 098: the fix is committed before the gate runs, so build.md's Gate line names that commit.
+      inOrder(sec, ['Read the note', 'Fix the cause', 'Commit the fix', 'Run the gate', 'Add a `## Gate <g>` section to `build.md`']);
       expect(builder).toContain('add a section each round, each conflict note, and each gate note');
     }
   });
@@ -2142,5 +2148,217 @@ describe('a red gate at the approver goes back to the builder (job 097)', () => 
     const old = TEMPLATES.skill.replace(/- `REWORK` →[\s\S]*?(?=## Merge)/, '');
     expect(old).not.toBe(TEMPLATES.skill);
     expect(step6(flat(at(renderClaudeCode({ config: config(), templates: { ...TEMPLATES, skill: old } }).files, SKILL)))).not.toContain('gate.failed');
+  });
+});
+
+describe('test discipline in the managed templates (job 098)', () => {
+  const flat = (s: string): string => s.replace(/\s+/g, ' ');
+  const configs = [config(), config({ reviewers: ['q'] }), config({ merge: { target: 'develop' }, gate: ['x'] })];
+  const files = (c: Config = config()): Record<string, string> => renderClaudeCode({ config: c }).files;
+  // A role document's text, kept with its line breaks so `section` can tell a heading from a
+  // `## …` line inside a fenced format block.
+  const role = (c: Config, name: string): string => at(files(c), agent(name));
+  const reviewersOf = (c: Config): string[] => c.reviewers.map((k) => role(c, k));
+  // The flattened text of the `## <heading>` section: up to the next `## ` heading outside a fence.
+  const section = (text: string, heading: string): string => {
+    const lines = text.split('\n');
+    const start = lines.findIndex((l) => l.startsWith(`## ${heading}`));
+    if (start < 0) throw new Error(`no section ${heading}`);
+    let fenced = false;
+    let end = lines.length;
+    for (let i = start + 1; i < lines.length; i++) {
+      const line = lines[i] ?? '';
+      if (line.startsWith('```')) fenced = !fenced;
+      else if (!fenced && line.startsWith('## ')) {
+        end = i;
+        break;
+      }
+    }
+    return flat(lines.slice(start, end).join('\n'));
+  };
+  const GATE_LINE = '**Gate:** <each command: pass/fail + counts> on <short sha> | none configured';
+  const RULES = [
+    '**Behavior, not speed.** Never compare elapsed time with a fixed number.',
+    '**Wait on state, never on time.**',
+    'A fixed sleep is allowed only to prove something doesn\'t happen.',
+    'Never set a timeout below the test framework\'s default.',
+    '**Control time, never race it.** Fake the clock, or pause or step the animation, then assert.',
+    '**Nothing shared with a concurrent run.** Ports, data directories, temp and artifact folders, and names in a shared instance are picked per run, automatically',
+    '**Deterministic order.** Never rely on an order the code doesn\'t guarantee',
+  ];
+
+  test('AC1: the builder runs targeted checks while iterating and the full gate once, right before finishing each round', () => {
+    for (const c of configs) {
+      const gate = section(role(c, 'builder'), 'The gate');
+      expect(gate).toContain('**When to run it.** While iterating, run targeted checks only');
+      expect(gate).toContain('Run the full gate (`cli.ts gate`) once, right before finishing each round (and after a conflict note or a gate note), after your last commit');
+      expect(gate).toContain('so the commit it ran on is the branch head the reviewers see');
+      expect(gate).toContain("build.md's Gate line names that commit: the short sha of the worktree's `HEAD` when the gate ran");
+      const doIt = section(role(c, 'builder'), 'Do');
+      expect(doIt).toContain('Gate before you finish: run the full gate once, on that last commit.');
+    }
+  });
+
+  test('AC1: every Gate line in the builder\'s build.md format names the commit the gate ran on', () => {
+    for (const c of configs) {
+      const builder = role(c, 'builder');
+      const write = section(builder, 'Write');
+      expect(write).toContain(GATE_LINE);
+      expect(section(builder, 'A conflict note')).toContain(GATE_LINE);
+      expect(section(builder, 'A gate note')).toContain(GATE_LINE);
+      expect(builder).not.toContain('**Gate:** <each command: pass/fail + counts> | none configured');
+    }
+  });
+
+  test('AC1: in a conflict or gate note, the builder commits first and runs the gate on that commit', () => {
+    for (const c of configs) {
+      const builder = role(c, 'builder');
+      const conflict = section(builder, 'A conflict note');
+      expect(conflict.indexOf('Commit the merge')).toBeLessThan(conflict.indexOf('Run the gate (above) on the last commit'));
+      const gate = section(builder, 'A gate note');
+      expect(gate.indexOf('Commit the fix')).toBeLessThan(gate.indexOf('Run the gate (above) on that commit'));
+    }
+  });
+
+  test('AC2: the reviewer skips the full gate when build.md shows it green on the exact commit under review', () => {
+    for (const c of configs) {
+      for (const reviewer of reviewersOf(c)) {
+        const doIt = section(reviewer, 'Do (the defaults)');
+        expect(doIt).toContain("read build.md's latest Gate line (the last `**Gate:**` line in the file) and compare its sha with `git -C <worktree> rev-parse HEAD`");
+        expect(doIt).toContain("Green on the exact commit under review → don't run the full gate; run only targeted checks for the diff: the affected tests, the new or changed tests, and the cheap static checks");
+        expect(doIt).toContain('Otherwise (no Gate line, red, or another commit) → run the full gate yourself (`cli.ts gate`).');
+        expect(doIt).toContain('Your rules (the overlay) may still demand a full run; then run it.');
+        expect(doIt).toContain('Red, full or targeted, is blocking.');
+        expect(doIt).toContain('The review\'s `## Gate` section says which you did.');
+      }
+    }
+  });
+
+  test('AC2: the review format\'s Gate section records a targeted run with the sha it relied on, or the full run', () => {
+    for (const c of configs) {
+      for (const reviewer of reviewersOf(c)) {
+        expect(section(reviewer, 'Write')).toContain(
+          '## Gate full: <each command: pass/fail, counts> | targeted: <commands run: pass/fail> (full gate green on <sha> per build.md) | none configured | not run (per my rules)',
+        );
+      }
+    }
+  });
+
+  test('AC3: the builder carries the five test-writing rules and the flake rule, and build.md has a Flaky entry', () => {
+    for (const c of configs) {
+      const builder = role(c, 'builder');
+      const writing = section(builder, 'Writing tests');
+      for (const rule of RULES) expect({ rule, found: writing.includes(rule) }).toEqual({ rule, found: true });
+      const fails = section(builder, 'When the gate fails');
+      expect(fails).toContain('A failure in a test your change doesn\'t touch: rerun that test alone, untouched.');
+      expect(fails).toContain('If it passes alone, list it under `Flaky` in build.md: the test, its error line, and the load (the gate\'s load line).');
+      expect(fails).toContain('Never edit an unrelated test to get the gate green.');
+      expect(section(builder, 'Write')).toContain('**Flaky:** (only if any) `<test>` (<file>): <error line> · <load line>, …');
+    }
+  });
+
+  test('AC3: the reviewer makes a new or changed test that breaks one of the five rules [blocking]', () => {
+    for (const c of configs) {
+      for (const reviewer of reviewersOf(c)) {
+        const doIt = section(reviewer, 'Do (the defaults)');
+        expect(doIt).toContain('A new or changed test that breaks one of these five rules is `[blocking]`');
+        for (const rule of ['behavior, not speed', 'wait on state, never on time', 'control time, never race it', 'nothing shared with a concurrent run', 'deterministic order']) {
+          expect({ rule, found: doIt.includes(rule) }).toEqual({ rule, found: true });
+        }
+      }
+    }
+  });
+
+  test('AC4: the spec-writer forbids speed budgets, routes perf promises outside the gate, and states animation criteria at rest', () => {
+    for (const c of configs) {
+      const rules = section(role(c, 'spec-writer'), 'Rules');
+      expect(rules).toContain('No speed budget in an acceptance criterion');
+      expect(rules).toContain('A performance promise becomes a note in Scope for the project\'s own perf checks, outside the gate, never an acceptance criterion.');
+      expect(rules).toContain('An animation criterion states what the user sees at rest, before and after, and that the motion happens');
+    }
+  });
+
+  test('AC5: the approver always runs the full gate and reads the builder\'s Flaky list', () => {
+    for (const c of configs) {
+      const approver = role(c, 'approver');
+      expect(section(approver, 'Check')).toContain("run the full gate (`cli.ts gate`), always, whatever build.md's Gate line shows: the builder's green run never stands in for yours.");
+      expect(section(approver, 'Read')).toContain("`build.md` (with the builder's `Flaky` list");
+      expect(flat(approver)).toContain('One rerun, never more: never run the gate "until green".');
+      expect(flat(approver)).toContain('## Flaky (APPROVE after a green rerun only)');
+    }
+  });
+
+  test('AC6: no managed role template names a specific test tool or framework', () => {
+    const DENY = ['jest', 'vitest', 'mocha', 'jasmine', 'pytest', 'unittest', 'playwright', 'cypress', 'puppeteer', 'selenium', 'junit', 'testng', 'rspec', 'minitest', 'phpunit', 'xunit', 'nunit', 'bun:test', 'bun test', 'go test', 'cargo test', 'npm test', 'deno test'];
+    const ROLES = ['spec-writer', 'builder', 'approver'];
+    for (const c of configs) {
+      const f = files(c);
+      for (const name of [...ROLES, ...c.reviewers]) {
+        const text = at(f, agent(name)).toLowerCase();
+        for (const word of DENY) {
+          expect({ name, word, found: new RegExp(`(?<![a-z])${word}(?![a-z])`).test(text) }).toEqual({ name, word, found: false });
+        }
+        if (name !== 'spec-writer') expect(text).toContain('cli.ts gate');
+      }
+    }
+    // The check catches a tool name.
+    expect(new RegExp('(?<![a-z])vitest(?![a-z])').test('run vitest on it')).toBe(true);
+  });
+
+  test('the pins fail on the old text', () => {
+    const old = TEMPLATES.builder.replace(/## Writing tests[\s\S]*?(?=## When the gate fails)/, '');
+    expect(old).not.toBe(TEMPLATES.builder);
+    expect(flat(at(renderClaudeCode({ config: config(), templates: { ...TEMPLATES, builder: old } }).files, agent('builder')))).not.toContain('**Control time, never race it.**');
+  });
+});
+
+describe('the testing guide, docs/testing.md (job 098, AC7)', () => {
+  const read = async (): Promise<string> => (await readFile(join(import.meta.dir, '..', '..', '..', 'docs', 'testing.md'), 'utf8')).replace(/\s+/g, ' ');
+  const sectionOf = (text: string, heading: string): string => {
+    const start = text.indexOf(`## ${heading}`);
+    if (start < 0) throw new Error(`no section ${heading}`);
+    const end = text.indexOf(' ## ', start + 3);
+    return end < 0 ? text.slice(start) : text.slice(start, end);
+  };
+  const HEADINGS = [
+    '1. Why tests flake in the factory',
+    '2. What the factory does',
+    '3. Writing tests',
+    '4. What a project must provide',
+    '5. Overlay starting points',
+    '6. Proving a suite is ready',
+  ];
+
+  test('has the six sections, in order', async () => {
+    const text = await read();
+    let last = -1;
+    for (const h of HEADINGS) {
+      const i = text.indexOf(`## ${h}`);
+      expect({ h, after: i > last }).toEqual({ h, after: true });
+      last = i;
+    }
+  });
+
+  test('each section carries its key terms', async () => {
+    const text = await read();
+    const want: Record<string, string[]> = {
+      [HEADINGS[0] ?? '']: ['long tail', '0.9999', '2,000', 'six full runs'],
+      [HEADINGS[1] ?? '']: ['`factory gate`', 'slot', 'The builder', 'reviewer', 'The approver always', 'REWORK', 'back to the builder', 'rerun', '`Flaky`'],
+      [HEADINGS[2] ?? '']: ['Behavior, not speed', 'Wait on state, never on time', 'Control time, never race it', 'Nothing shared with a concurrent run', 'Deterministic order', 'Why:'],
+      [HEADINGS[3] ?? '']: ['ports', 'data', 'artifact', 'override', 'One retry in the full run only', 'retry a failed test once', 'print', 'median', 'quiet machine', 'home-grown queue'],
+      [HEADINGS[4] ?? '']: ['factory/roles/builder.md', 'factory/roles/<key>.md', 'targeted-check commands', 'shared-instance'],
+      [HEADINGS[5] ?? '']: ['concurrent full runs', 'no retries', 'under load'],
+    };
+    for (const [heading, terms] of Object.entries(want)) {
+      const sec = sectionOf(text, heading);
+      for (const term of terms) expect({ heading, term, found: sec.includes(term) }).toEqual({ heading, term, found: true });
+    }
+  });
+
+  test('names no project and no test tool', async () => {
+    const text = (await read()).toLowerCase();
+    for (const word of ['bugzai', 'customer portal', 'minerva', 'jest', 'vitest', 'pytest', 'playwright', 'cypress', 'junit', 'bun test', 'bun:test']) {
+      expect({ word, found: new RegExp(`(?<![a-z])${word}(?![a-z])`).test(text) }).toEqual({ word, found: false });
+    }
   });
 });
