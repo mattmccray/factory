@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { resolveTarget } from './git';
+import { mainCheckoutRoot, resolveTarget } from './git';
 import { gitIn, initRepo } from './gitrepo';
 
 let repo: string;
@@ -70,5 +70,20 @@ describe('resolveTarget', () => {
     }
     expect(message).toMatch(/^merge\.target 'current': git failed/);
     expect(message).not.toContain('\n');
+  });
+});
+
+describe('mainCheckoutRoot', () => {
+  test('is the main checkout from the checkout itself, a subdirectory, or a worktree', async () => {
+    initRepo(repo, 'main');
+    expect(await mainCheckoutRoot(repo)).toBe(repo);
+    await mkdir(join(repo, 'sub'));
+    expect(await mainCheckoutRoot(join(repo, 'sub'))).toBe(repo);
+    gitIn(repo, 'worktree', 'add', '--quiet', '-b', 'w', join(repo, 'wt'));
+    expect(await mainCheckoutRoot(join(repo, 'wt'))).toBe(repo);
+  });
+
+  test('outside any checkout is a one-line reason', async () => {
+    await expect(mainCheckoutRoot(repo)).rejects.toThrow(`gate: ${repo} is not inside a git checkout`);
   });
 });

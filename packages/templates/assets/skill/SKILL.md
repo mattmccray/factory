@@ -391,8 +391,12 @@ as `'\''` (as for board values), so `$` and backticks in it are never expanded.
 - **Post-merge check.** If `<target>` had moved past the branch's base, run the gate on `<target>` and
   report the result (don't auto-revert). The gate is `gate` in `<R>/factory/config.json`: its
   shell commands run in order from the repo root, and it is green only when every command
-  exits 0. If `config.json` has no `gate`, no gate is configured: tell the user so instead of
-  running anything, and never invent a command.
+  exits 0. Run it with `bun factory/cli.ts gate` from `<R>`: it holds one of the machine's few
+  gate slots (shared by every project) for the whole run, so it may wait for one first, and it
+  names the failing command when red. Run it the way your harness runs long commands (in the
+  background and waited on, or with no short timeout), never under a short timeout. If
+  `config.json` has no `gate`, no gate is configured (it prints `none configured`): tell the user
+  so, and never invent a command.
 - Then **archive** the job, before bookkeeping: run `bun factory/cli.ts archive <id>` from `<R>`.
   It copies the job's record to the `factory/archive` branch with git plumbing and never touches
   the checkout. If it fails, or says archiving is disabled, report its line to the user in one
@@ -614,8 +618,12 @@ Then **Schedule** (which, while the epic is `landing`, leads back to **Landing**
 When `epic next` prints `land`:
 1. **Catch-up.** If it claimed a sync job, land after that job merges.
 2. **The gate**, in the epic worktree: `gate` in `<R>/factory/config.json`, its commands in order
-   from the epic worktree's root; green only when every command exits 0. With no `gate`
-   configured, say so and go on; never invent a command.
+   from the epic worktree's root; green only when every command exits 0. Run it with
+   `bun <R>/factory/cli.ts gate` from the epic worktree's root (it waits for one of the machine's
+   gate slots, then names the failing command when red), the way your harness runs long commands
+   (in the background and waited on, or with no short timeout), never under a short timeout.
+   With no `gate` configured (it prints `none configured`), say so and go on; never invent a
+   command.
 3. **Red** → claim a **fix job**: `bun factory/cli.ts claim fix-<sha> epic=<slug> kind=fix
    session=…` (`<sha>` the epic branch's short sha; no `brief=`). Write its `feature.md`,
    generated: `Make the gate green on factory/epic/<slug>`, the epic branch's sha, the failing

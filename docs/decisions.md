@@ -267,3 +267,6 @@ Deliberately unfixed, but real:
   `token-spend-record`, decision 3).
 - A friendlier changelog line per job (an approver template change) or a model-written rewrite;
   today the entry is the job's merge subject (decision 14).
+- Andon showing the gate queue (which job holds or waits on a slot): the slot files already
+  record their holder, but the service would need them to name their job and to read them
+  (brief `gate-queue`, decision 6).

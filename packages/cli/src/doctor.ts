@@ -1,11 +1,11 @@
-// `factory doctor` (docs/contract/v1.md "CLI", "Managed files"): validates config.json,
+// `factory doctor` (docs/contract/v1.md "CLI", "Managed files"): validates config.json, reports the machine's gate slot count,
 // verifies managed-file hashes against factory/managed.json, notes duplicate job numbers, and
 // checks the epic plans under factory/epics/. It reports every finding instead of
 // stopping at the first, and never reads a path outside the repo.
 import { createHash } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { checkEpicSlug, epicPlanProblem, isJobId, parseConfig, parseManifest, parsePlan } from '@factory/contract';
+import { checkEpicSlug, epicPlanProblem, gateConfigPath, isJobId, parseConfig, parseManifest, parsePlan, readGateConfig } from '@factory/contract';
 import type { Manifest } from '@factory/contract';
 import { isNotFound, locate } from './paths';
 
@@ -169,7 +169,22 @@ async function checkPlans(root: string): Promise<Finding[]> {
   return out;
 }
 
+// The machine's gate slot count, `$ANDON_HOME/gate.json` (docs/contract/v1.md "Gate slots"): the
+// count `factory gate` would use, `(default)` when the file is missing, or the reason it would refuse.
+async function checkGateSlots(andonHome: string | undefined): Promise<Finding> {
+  try {
+    const { slots, isDefault } = await readGateConfig(gateConfigPath(andonHome));
+    return ok(`gate slots: ${slots}${isDefault ? ' (default)' : ''}`);
+  } catch (e) {
+    return bad('gate.json', firstLine(e).replace(/^gate\.json: /, ''));
+  }
+}
+
+export interface DoctorOptions {
+  andonHome?: string | undefined; // `$ANDON_HOME`, where `gate.json` is; absent or empty: ~/.andon
+}
+
 // `root` is the factory/ directory; manifest paths are relative to its parent (the repo root).
-export async function doctor(root: string): Promise<Finding[]> {
-  return [await checkConfig(root), ...(await checkManaged(root)), ...(await checkJobNumbers(root)), ...(await checkPlans(root))];
+export async function doctor(root: string, opts: DoctorOptions = {}): Promise<Finding[]> {
+  return [await checkConfig(root), await checkGateSlots(opts.andonHome), ...(await checkManaged(root)), ...(await checkJobNumbers(root)), ...(await checkPlans(root))];
 }

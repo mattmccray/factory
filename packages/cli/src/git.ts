@@ -3,7 +3,7 @@
 // caller), `abandon`'s cleanup of a job's worktree and branch, `upgrade --commit`'s preflight and
 // pathspec commit, and the guarded runner `archive.ts` builds on.
 import { lstat } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { BRANCH_PATTERN, CURRENT_TARGET, isTargetBranch } from '@factory/contract';
 import { isNotFound } from './paths';
 
@@ -188,4 +188,15 @@ export async function commitPaths(repo: string, changed: readonly string[], dele
   const sha = await runGit(repo, ['rev-parse', '--short', 'HEAD'], opts);
   if (sha.code !== 0) throw fail('rev-parse', sha);
   return sha.out;
+}
+
+/**
+ * The main checkout's root for `dir`, which may be the main checkout or any of its worktrees: the
+ * parent of git's common dir (`git rev-parse --git-common-dir`). Throws a one-line reason when
+ * `dir` is not inside a git work tree.
+ */
+export async function mainCheckoutRoot(dir: string, what = 'gate'): Promise<string> {
+  const r = await runGit(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { what });
+  if (r.code !== 0 || r.out === '') throw new Error(`${what}: ${dir} is not inside a git checkout${r.err ? ` (${r.err})` : ''}`);
+  return dirname(r.out);
 }
