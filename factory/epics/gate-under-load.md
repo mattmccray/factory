@@ -19,4 +19,4 @@ they are one answer to "the gate under load", and they must stay stack-agnostic.
 - `gate-queue` — `factory gate` runs the configured gate under a machine-wide slot shared by every project, and the role templates run the full gate through it
 - `gate-red-rework` — a red gate at the approver sends the job back to its builder with a gate note, as a merge conflict does after: `gate-queue`
 - `test-discipline` — stack-agnostic test rules and gate-run discipline in the managed role templates, and a `docs/testing.md` guide after: `gate-red-rework`
-- `test-discipline-landing` — `/factory customize`, `init`, and the README tell a project to expect heavy parallelism and point it at the testing guide, so its overlays and test plumbing account for it after: `test-discipline`
+- `upgrade-overlay-notes` — a release can ask projects to review their overlay: `factory/UPGRADING.md`, printed by `upgrade`, reviewed by `/factory customize`, noted by `doctor`; the testing guide ships as `factory/TESTING.md`, and `init` and customize tell a project to expect heavy parallelism after: `test-discipline`
