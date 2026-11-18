@@ -686,11 +686,14 @@ describe('the customize interview in SKILL.md', () => {
     // binding, and each open item states its question, assumed answer, and alternatives.
     // Job 096 (gate queue) updated the builder, approver, and reviewer hashes: "The gate" runs the
     // full gate with `bun <repo>/factory/cli.ts gate`, as a long command.
+    // Job 097 (a red gate goes back to the builder) updated the builder and approver hashes: the
+    // approver gains REWORK, "A red gate", and the Gate failure and Flaky sections; the builder
+    // gains "A gate note"; both read any `gate-*.md`.
     const before: Record<string, string> = {
       [EXPLORE]: 'c62fbd462cc7333e239883a489b2f0fe1d322f460a4dc1f52881c8226fffcde5',
       [agent('spec-writer')]: '4ca6cf38763a8ee24cf0825e61c336c0dd4708cecf0228132e8ce111bac94c10',
-      [agent('builder')]: 'a395c608a2fb838294ffca9e6b979109259986b441fa3f3bbaff70b9292b09c0',
-      [agent('approver')]: 'c66d31ac9d672bcb86bc5c45c0f19edd7c63cc2f294fef4464d0a1b8f0319ecc',
+      [agent('builder')]: 'b74d7e24f1046ef87da01f0552bb8095a61ee364027a27537702bb249b256597',
+      [agent('approver')]: 'f80fe9bb5d2e3cab5f6d5281544987b58418a7bf485ede92511666511be707f7',
       [agent('alpha')]: 'c5e6576a2b4346920ce1242f2cebfcc1b8d8a7471a91d75eeecd368a6239d643',
       [agent('beta-2')]: '0c95b4e158d0f0069c6a01253415858a026f958a15003a9c20c5aa8e947859ce',
     };
@@ -757,11 +760,12 @@ describe('per-role model from config.roles', () => {
     // Job 064 re-pinned every hash to the stamp-normalized form (pinSha), independent of VERSION.
     // Job 087 updated the spec-writer hash (`rework-*.md` is binding; the open-item format).
     // Job 096 updated the builder, approver, and reviewer hashes ("The gate" runs `cli.ts gate`).
+    // Job 097 updated the builder and approver hashes (REWORK, a gate note, and `gate-*.md` reads).
     const before: Record<string, string> = {
       [EXPLORE]: 'c62fbd462cc7333e239883a489b2f0fe1d322f460a4dc1f52881c8226fffcde5',
       [agent('spec-writer')]: '4ca6cf38763a8ee24cf0825e61c336c0dd4708cecf0228132e8ce111bac94c10',
-      [agent('builder')]: 'a395c608a2fb838294ffca9e6b979109259986b441fa3f3bbaff70b9292b09c0',
-      [agent('approver')]: 'c66d31ac9d672bcb86bc5c45c0f19edd7c63cc2f294fef4464d0a1b8f0319ecc',
+      [agent('builder')]: 'b74d7e24f1046ef87da01f0552bb8095a61ee364027a27537702bb249b256597',
+      [agent('approver')]: 'f80fe9bb5d2e3cab5f6d5281544987b58418a7bf485ede92511666511be707f7',
       [agent('alpha')]: 'c5e6576a2b4346920ce1242f2cebfcc1b8d8a7471a91d75eeecd368a6239d643',
       [agent('beta-2')]: '0c95b4e158d0f0069c6a01253415858a026f958a15003a9c20c5aa8e947859ce',
     };
@@ -1531,7 +1535,7 @@ describe('merge conflicts go back to the builder (job 051)', () => {
 
   test('AC5: Ground rules and the Files table list conflict notes among what the orchestrator writes', () => {
     const s = skill();
-    expect(section(s, 'Ground rules')).toContain("you write only your job's feature.md, rework notes, and conflict notes");
+    expect(section(s, 'Ground rules')).toContain("you write only your job's feature.md, rework notes, conflict notes, and gate notes");
     expect(s).toContain('| `factory/jobs/<id>/conflict-<c>.md` — the facts of a merge conflict with `<target>` | you |');
   });
 
@@ -2030,5 +2034,113 @@ describe('skill shape', () => {
     const links = [...contents.matchAll(/\]\((#[^)]+)\)/g)].map((m) => m[1]);
     expect(headings.length).toBeGreaterThan(0);
     expect(links).toEqual(headings);
+  });
+});
+
+describe('a red gate at the approver goes back to the builder (job 097)', () => {
+  const flat = (s: string): string => s.replace(/\s+/g, ' ');
+  const configs = [config(), config({ reviewers: ['q'] }), config({ merge: { target: 'develop' }, archive: { enabled: true } })];
+  const files = (c: Config = config()): Record<string, string> => renderClaudeCode({ config: c }).files;
+  const skill = (c: Config = config()): string => flat(at(files(c), SKILL));
+  const section = (text: string, heading: string): string => {
+    const start = text.indexOf(`## ${heading}`);
+    if (start < 0) throw new Error(`no section ${heading}`);
+    const end = text.indexOf(' ## ', start + 3);
+    return end < 0 ? text.slice(start) : text.slice(start, end);
+  };
+  const inOrder = (text: string, needles: readonly string[]): void => {
+    let last = -1;
+    for (const needle of needles) {
+      const i = text.indexOf(needle, last + 1);
+      expect({ needle, found: i >= 0 }).toEqual({ needle, found: true });
+      expect({ needle, after: i > last }).toEqual({ needle, after: true });
+      last = i;
+    }
+  };
+  const step6 = (text: string): string => text.slice(text.indexOf('**6 · Approve.**'), text.indexOf('## Merge'));
+
+  test('AC6: SKILL.md step 6 handles REWORK: copy to gate-<g>.md, gate.failed, resume the builder, back to step 4; a refusal escalates', () => {
+    for (const c of configs) {
+      const step = step6(skill(c));
+      expect(step).toContain('`APPROVE` → **Merge**');
+      expect(step).toContain('`ESCALATE` → board: `job.escalated');
+      const rework = step.slice(step.indexOf('- `REWORK` →'));
+      expect(step.indexOf('- `REWORK` →')).toBeGreaterThan(0);
+      inOrder(rework, [
+        'Copy decision.md verbatim to `jobs/<id>/gate-<g>.md` (`g` = `gateFailures` in job.json + 1; a missing key counts as 0)',
+        'Board: `gate.failed reason=',
+        'If the CLI refuses `gate.failed`',
+        'board: `job.escalated reason=\'gate red, gate.failed refused: <its one-line reason>\'`',
+        'Resume `builder-<id>` (span `role=builder name=builder-<id> round=<round>`)',
+        '<R>/factory/jobs/<id>/gate-<g>.md',
+        'add a `## Gate <g>` section to build.md, commit',
+        "If that builder isn't alive in this session, spawn a fresh `factory-builder`",
+        'go to step 4 with round `<round> + 1`, then the approver (step 6) again',
+      ]);
+    }
+  });
+
+  test('AC6: the Files table lists gate-<g>.md as written by the orchestrator; Ground rules list gate notes', () => {
+    const s = skill();
+    expect(s).toContain('| `factory/jobs/<id>/gate-<g>.md` — a `REWORK` decision.md, copied verbatim: the facts of a red gate at the approver | you |');
+    expect(section(s, 'Ground rules')).toContain('conflict notes, and gate notes');
+  });
+
+  test('AC6: the approver defines REWORK, the facts-only Gate failure section, the one rerun, and the Flaky list', () => {
+    for (const c of configs) {
+      const approver = flat(at(files(c), agent('approver')));
+      expect(approver).toContain('**REWORK** only when the gate is red (check 2, after **A red gate** below) and everything else holds: checks 1, 3, and 4 all hold and no escalation trigger applies.');
+      const red = section(approver, 'A red gate');
+      expect(red).toContain('the failing command and its exit code, each failing test and the first line of its error, and the load line (`gate: load …`)');
+      expect(red).toContain('`git -C <worktree> diff <base>...HEAD --name-only`');
+      expect(red).toContain('**Any failure in a test the diff touches**, or any failure that isn\'t a failing test (a typecheck, a lint, a build) → REWORK, with no rerun');
+      expect(red).toContain('**Every failure in a test the diff doesn\'t add or change** → run the full gate once more');
+      expect(red).toContain('Green → the gate holds (APPROVE, if everything else does), and list each of those tests under `## Flaky` in decision.md: the test, its error line, and the load line of the red run.');
+      expect(red).toContain('Red again → REWORK');
+      expect(red).toContain('One rerun, never more');
+      inOrder(approver, [
+        '## Gate failure (REWORK only: facts, no advice)',
+        '- Command: `<the failing command>` exited <code>',
+        '- Failing tests: one line each',
+        '<first error line>',
+        '- Load: <the load line(s) of the red run>',
+        '## Flaky (APPROVE after a green rerun only)',
+        '## Escalation (ESCALATE only)',
+      ]);
+      expect(approver).toContain('The first line is exactly `APPROVE`, `REWORK`, or `ESCALATE`.');
+    }
+  });
+
+  test('AC7: a red gate with any escalation trigger, an unmet criterion, or a dirty worktree is ESCALATE, not REWORK', () => {
+    for (const c of configs) {
+      const approver = flat(at(files(c), agent('approver')));
+      expect(approver).toContain('A red gate together with any escalation trigger, an unmet acceptance criterion, or a dirty worktree is **ESCALATE**, not REWORK');
+      inOrder(approver, ['**APPROVE** only if all four hold', '**REWORK** only when the gate is red', 'Otherwise **ESCALATE**']);
+    }
+  });
+
+  test('AC6: the builder has a gate-note section: read, fix, gate, commit, ## Gate <g>', () => {
+    for (const c of configs) {
+      const builder = flat(at(files(c), agent('builder')));
+      const sec = section(builder, 'A gate note');
+      expect(sec).toContain('`<job dir>/gate-<g>.md`');
+      expect(sec).toContain('its `## Gate failure` section holds the facts');
+      expect(sec).toContain('Never skip, weaken, or delete a test or a gate command to turn the gate green.');
+      inOrder(sec, ['Read the note', 'Fix the cause', 'Run the gate', 'Commit the fix', 'Add a `## Gate <g>` section to `build.md`']);
+      expect(builder).toContain('add a section each round, each conflict note, and each gate note');
+    }
+  });
+
+  test('AC6: the builder and approver read any gate-*.md', () => {
+    const f = files();
+    expect(section(flat(at(f, agent('builder'))), 'Read')).toContain('any `<job dir>/gate-*.md` (red gates at the approver)');
+    expect(section(flat(at(f, agent('approver'))), 'Read')).toContain('any `conflict-*.md`');
+    expect(section(flat(at(f, agent('approver'))), 'Read')).toContain('any `gate-*.md`');
+  });
+
+  test('the pins fail on the old text', () => {
+    const old = TEMPLATES.skill.replace(/- `REWORK` →[\s\S]*?(?=## Merge)/, '');
+    expect(old).not.toBe(TEMPLATES.skill);
+    expect(step6(flat(at(renderClaudeCode({ config: config(), templates: { ...TEMPLATES, skill: old } }).files, SKILL)))).not.toContain('gate.failed');
   });
 });

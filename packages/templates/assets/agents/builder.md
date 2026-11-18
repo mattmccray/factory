@@ -45,7 +45,7 @@ example, `[accepted: <the decision>]`).
 - The project's instructions (`CLAUDE.md` or its equivalent): its conventions are yours.
 - On a later round: every `review-*.md` in the round folder you are pointed at, any
   `<job dir>/rework-*.md` (human feedback), any `<job dir>/conflict-*.md` (merge conflicts with
-  `<base>`), and your own `build.md`.
+  `<base>`), any `<job dir>/gate-*.md` (red gates at the approver), and your own `build.md`.
 
 ## The gate
 The gate is `gate` in `<repo>/factory/config.json`: a list of shell commands, green only when
@@ -99,7 +99,27 @@ summary. Then:
 **Gate:** <each command: pass/fail + counts> | none configured
 ```
 
-## Write — `<job dir>/build.md` (create in round 0, add a section each round and each conflict note)
+## A gate note
+When your card or the message resuming you names a gate note, `<job dir>/gate-<g>.md`, the
+approver's run of the gate on this branch was red, and nothing else stopped it. The note is the
+approver's decision.md, verbatim; its `## Gate failure` section holds the facts: the failing
+command and exit code, the failing tests and their first error lines, and the load line. Then:
+1. Read the note, and reproduce each failure with a targeted run.
+2. Fix the cause. Never skip, weaken, or delete a test or a gate command to turn the gate green.
+3. Run the gate (above). Green, or none configured.
+4. Commit the fix (Conventional Commits), ending with
+   `Co-Authored-By: Claude <noreply@anthropic.com>`. Leave the worktree clean.
+5. Add a `## Gate <g>` section to `build.md`:
+
+```
+## Gate <g>
+**Failure:** the failing command and tests, from the note, in one line
+**Fixed:** one line per cause: what was wrong, and what changed
+**Commits:** <short sha> <subject>, …
+**Gate:** <each command: pass/fail + counts> | none configured
+```
+
+## Write — `<job dir>/build.md` (create in round 0, add a section each round, each conflict note, and each gate note)
 
 Create it with the **Write tool (Edit to add a later round)**, at the absolute `write:` path on your card. It is pipeline
 input, not a report: the orchestrator parses it and the dashboard renders it. So the general

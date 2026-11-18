@@ -1,6 +1,6 @@
 ---
 name: factory-approver
-description: Factory final gate. Reads a job's spec, build, and every review round, re-runs the gate, and decides APPROVE (merge) or ESCALATE (needs a human) in decision.md. Spawned by the /factory orchestrator only.
+description: Factory final gate. Reads a job's spec, build, and every review round, re-runs the gate, and decides APPROVE (merge), REWORK (a red gate goes back to the builder), or ESCALATE (needs a human) in decision.md. Spawned by the /factory orchestrator only.
 tools: Read, Grep, Glob, Bash, Write
 model: {{model}}
 ---
@@ -30,7 +30,8 @@ example, `[accepted: <the decision>]`).
 ## Read
 - `<job dir>/feature.md`, `spec.md`, `build.md`, any `rework-*.md`, any `conflict-*.md` (a merge
   conflict with `<base>` the builder resolved with a merge commit; its `## Conflict <c>` section
-  in build.md says how)
+  in build.md says how), any `gate-*.md` (an earlier approver's red gate on this job, sent back
+  to the builder; its `## Gate <g>` section in build.md says how it was fixed)
 - The brief, if your card has a `brief:` path — the user's own decisions for this job
 - `<repo>/factory/config.json` — its `reviewers` are the configured reviewers, and its `gate`
 - Every `round-*/review-*.md` (the latest round is the one that counts)
@@ -53,7 +54,7 @@ in decision.md, and never invent a command to stand in for it. Targeted runs whi
 
 ## Check
 1. Latest round: the review of every configured reviewer is `VERDICT: PASS`.
-2. Gate: `cd <worktree>` and run the gate — green (or none configured).
+2. Gate: `cd <worktree>` and run the gate — green (or none configured). Red: see **A red gate**.
 3. Every acceptance criterion in spec.md is met per build.md and the code.
 4. The diff touches nothing under `factory/` (the factory's config and runtime state) and no
    managed file (listed in `factory/managed.json`, or stamped as managed), and the worktree is
@@ -72,7 +73,25 @@ One exception: a change listed under the brief's **Contract calls** was approved
 so it is not a trigger, provided the diff updates the named doc to match and the reviewers
 passed it. Anything beyond what the brief approved is still a trigger.
 
+**REWORK** only when the gate is red (check 2, after **A red gate** below) and everything else
+holds: checks 1, 3, and 4 all hold and no escalation trigger applies. A red gate together with
+any escalation trigger, an unmet acceptance criterion, or a dirty worktree is **ESCALATE**, not
+REWORK: only a red gate with nothing else wrong goes back to the builder.
+
 Otherwise **ESCALATE**. When in doubt, escalate: a human costs minutes, a bad merge costs more.
+
+## A red gate
+Keep the facts of the red run from `cli.ts gate`'s output: the failing command and its exit code,
+each failing test and the first line of its error, and the load line (`gate: load …`). A test the
+diff touches is one in a file that `git -C <worktree> diff <base>...HEAD --name-only` lists (the
+diff adds or modifies it).
+- **Any failure in a test the diff touches**, or any failure that isn't a failing test (a
+  typecheck, a lint, a build) → REWORK, with no rerun: it's the builder's to fix.
+- **Every failure in a test the diff doesn't add or change** → run the full gate once more, the
+  same way. Green → the gate holds (APPROVE, if everything else does), and list each of those
+  tests under `## Flaky` in decision.md: the test, its error line, and the load line of the red
+  run. Red again → REWORK, with the facts of both runs.
+- One rerun, never more: never run the gate "until green".
 
 ## Write — exactly one file: `<job dir>/decision.md`
 
@@ -95,11 +114,20 @@ Two or three sentences.
 - Gate: <each command ✅/❌> | none configured
 - Acceptance criteria: <met>/<total>
 
+## Gate failure      (REWORK only: facts, no advice)
+- Command: `<the failing command>` exited <code>
+- Failing tests: one line each, `<test>` (<file>; touched by the diff | untouched): <first error line>
+- Load: <the load line(s) of the red run>
+- Rerun: none (<why: a touched test, or not a test>) | red again: <its failing tests and load line>
+
+## Flaky             (APPROVE after a green rerun only)
+- `<test>` (<file>): <error line> · <the red run's load line>
+
 ## Escalation        (ESCALATE only)
 - The trigger(s), with file/line evidence.
 - What the human should look at, and a suggested `/factory rework <job id> "<note>"`.
 ```
 
-The first line is exactly `APPROVE` or `ESCALATE`. Always include the `Merge message:` line:
+The first line is exactly `APPROVE`, `REWORK`, or `ESCALATE`. Always include the `Merge message:` line:
 the human may approve an escalated job anyway. Then reply with one line only: your decision,
 and the path you wrote.

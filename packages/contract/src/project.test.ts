@@ -509,6 +509,52 @@ describe('merge.conflicted and conflicts (job 051)', () => {
   });
 });
 
+describe('gate.failed and gateFailures (job 097)', () => {
+  const failed = (reason = 'bun run test exited 1'): EventInput => ({ type: 'gate.failed', reason });
+  const rework: EventInput[] = [{ type: 'agent.started', role: 'approver' }, { type: 'agent.finished', role: 'approver', verdict: 'REWORK' }];
+  const A: Session = { app: 't3code', environment: 'env-1', thread: 'thread-A' };
+
+  test('AC1: an approver REWORK projects decision REWORK', () => {
+    expect(project(log([...toApprove, ...rework])).decision).toBe('REWORK');
+  });
+
+  test('AC4: a log without the event projects gateFailures 0, and JobSnapshot always has the key', () => {
+    for (const s of [project(log([claimed])), project(log(twoRound)), project(log(toApprove)), project(log([...toApprove, { type: 'merge.conflicted', reason: 'c' }]))]) {
+      expect(s.gateFailures).toBe(0);
+      expect(Object.keys(s)).toContain('gateFailures');
+    }
+  });
+
+  test('AC2: from approve at round r: build, maxRound r + 2, gateFailures + 1, note, decision null; the rest unchanged', () => {
+    const prior: EventInput[] = [{ ...claimed, session: A }, ...toApprove.slice(1), ...rework];
+    const before = project(log(prior));
+    expect(before.decision).toBe('REWORK');
+    const events = log([...prior, failed('x')]);
+    const s = project(events);
+    const at = tsAt(events.length - 1);
+    expect(s).toMatchObject({
+      stage: 'build', round: 1, maxRound: 3, gateFailures: 1, note: 'x', decision: null,
+      conflicts: before.conflicts, stoppedBy: before.stoppedBy, stoppedFrom: before.stoppedFrom, reworks: before.reworks, session: A,
+      stageEnteredAt: at, updated: at,
+    });
+    expect(s.timing.stages.map((x) => x.stage).slice(-2)).toEqual(['approve', 'build']);
+    expect(s.timing.agents).toEqual(before.timing.agents); // no span opened or closed
+  });
+
+  test('AC4: counts every gate.failed apart from conflicts: a second one from round r + 2 gives maxRound r + 4', () => {
+    const again: EventInput[] = [
+      ...toApprove, ...rework, failed('one'),
+      { type: 'round.started', round: 2, reviewers: ['code'] }, ...reviewer('code', 2, 'CHANGES'), { type: 'stage.entered', stage: 'build' },
+      { type: 'round.started', round: 3, reviewers: ['code'] }, ...reviewer('code', 3, 'PASS'), { type: 'stage.entered', stage: 'approve' },
+      { type: 'merge.conflicted', reason: 'c' },
+      { type: 'round.started', round: 4, reviewers: ['code'] }, ...reviewer('code', 4, 'PASS'), { type: 'stage.entered', stage: 'approve' },
+      ...rework, failed('two'),
+    ];
+    expect(project(log(again))).toMatchObject({ stage: 'build', round: 4, maxRound: 6, gateFailures: 2, conflicts: 1, note: 'two' });
+    expect(project(log([...again, { type: 'job.escalated', reason: 'r' }, { type: 'job.reworked', k: 1, maxRound: 7 }]))).toMatchObject({ gateFailures: 2, conflicts: 1, reworks: 1 });
+  });
+});
+
 describe('usage (job 093)', () => {
   const c = (n: number) => ({ model: 'm', input: n, output: 0, cacheWrite: 0, cacheRead: 0 });
   const toBuild: EventInput[] = [claimed, { type: 'stage.entered', stage: 'spec' }, { type: 'stage.entered', stage: 'build' }];
