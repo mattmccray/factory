@@ -136,6 +136,7 @@ describe('usage and show (AC3)', () => {
       archive: 'usage: archive <id> | --all [--force]',
       prune: 'usage: prune',
       backlog: 'usage: backlog',
+      gate: 'usage: gate',
       epic: 'usage: epic start|event|next|show|abandon <slug> …',
       epicStart: 'usage: epic start <slug> [session=t3code:<environmentId>/<threadId>]',
       epicEvent: 'usage: epic event <slug> <type> [field=value …]',

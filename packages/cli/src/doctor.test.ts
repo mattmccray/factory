@@ -27,19 +27,56 @@ afterEach(async () => {
 async function doctor(): Promise<{ code: number; out: string[]; err: string[] }> {
   const out: string[] = [];
   const err: string[] = [];
-  const code = await run(['doctor'], { root, stdout: (l) => out.push(l), stderr: (l) => err.push(l) });
+  // A throwaway ANDON_HOME: the machine's own gate.json is never read.
+  const code = await run(['doctor'], { root, env: { ANDON_HOME: join(tmp, 'andon') }, stdout: (l) => out.push(l), stderr: (l) => err.push(l) });
   return { code, out, err };
 }
 const writeConfig = (v: unknown): Promise<void> => writeFile(join(root, 'config.json'), typeof v === 'string' ? v : JSON.stringify(v));
 const writeManifest = (v: unknown): Promise<void> => writeFile(join(root, 'managed.json'), typeof v === 'string' ? v : JSON.stringify(v));
 const manifest = (files: Record<string, string>) => ({ schema: 'factory/v1', version: '1.0.0', files });
 
+describe('doctor: gate slots', () => {
+  const writeGate = async (text: string): Promise<void> => {
+    await mkdir(join(tmp, 'andon'), { recursive: true });
+    await writeFile(join(tmp, 'andon', 'gate.json'), text);
+  };
+
+  test('a missing gate.json is the default count', async () => {
+    const r = await doctor();
+    expect(r.code).toBe(0);
+    expect(r.out[1]).toBe('ok    gate slots: 2 (default)');
+  });
+
+  test('a valid gate.json reports its count', async () => {
+    await writeGate(JSON.stringify({ slots: 3 }));
+    const r = await doctor();
+    expect(r.code).toBe(0);
+    expect(r.out).toEqual(['ok    config.json', 'ok    gate slots: 3', 'note  unstamped install: no managed.json, hash checks skipped']);
+  });
+
+  test('an invalid gate.json is a FAIL with its reason, and every other check still runs', async () => {
+    const cases: Array<[string, string]> = [
+      ['nope', 'not valid JSON'],
+      ['{"slots":0}', 'slots must be a positive integer'],
+      ['{"slots":-1}', 'slots must be a positive integer'],
+      ['{"slots":1.5}', 'slots must be a positive integer'],
+      ['{"slots":2,"x":1}', "unknown key 'x'"],
+    ];
+    for (const [text, why] of cases) {
+      await writeGate(text);
+      const r = await doctor();
+      expect(r.code).toBe(1);
+      expect(r.out).toEqual(['ok    config.json', `FAIL  gate.json: ${why}`, 'note  unstamped install: no managed.json, hash checks skipped']);
+    }
+  });
+});
+
 describe('doctor: config (AC5)', () => {
   test('valid config and no manifest: exit 0, config ok, unstamped', async () => {
     const r = await doctor();
     expect(r.code).toBe(0);
     expect(r.err).toEqual([]);
-    expect(r.out).toEqual(['ok    config.json', 'note  unstamped install: no managed.json, hash checks skipped']);
+    expect(r.out).toEqual(['ok    config.json', 'ok    gate slots: 2 (default)', 'note  unstamped install: no managed.json, hash checks skipped']);
   });
 
   test('a config with a valid gate is ok', async () => {
@@ -200,6 +237,7 @@ describe('doctor: managed hashes (AC6)', () => {
     expect(r.code).toBe(0);
     expect(r.out).toEqual([
       'ok    config.json',
+      'ok    gate slots: 2 (default)',
       'ok    managed.json (version 1.0.0)',
       'ok    .claude/agents/builder.md',
       'ok    factory/CONTRACT.md',
@@ -249,7 +287,7 @@ describe('doctor: managed hashes (AC6)', () => {
       const fails = r.out.filter((l) => l.startsWith('FAIL'));
       expect(fails.length).toBe(1);
       expect(fails[0]).toStartWith('FAIL  managed.json: ');
-      expect(r.out.filter((l) => l.startsWith('ok ')).length).toBe(1); // only config.json
+      expect(r.out.filter((l) => l.startsWith('ok ')).length).toBe(2); // only config.json and the gate slots
     });
   }
 
@@ -298,7 +336,7 @@ describe('doctor: duplicate job numbers (AC6)', () => {
     await writeFile(join(root, 'jobs', '001-file'), 'x');
     const r = await doctor();
     expect(r.code).toBe(0);
-    expect(r.out).toEqual(['ok    config.json', 'note  unstamped install: no managed.json, hash checks skipped']);
+    expect(r.out).toEqual(['ok    config.json', 'ok    gate slots: 2 (default)', 'note  unstamped install: no managed.json, hash checks skipped']);
   });
 });
 

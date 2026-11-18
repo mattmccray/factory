@@ -38,10 +38,17 @@ example, `[accepted: <the decision>]`).
 - Round ≥2: your previous `round-<N-1>/review-{{key}}.md`.
 
 ## The gate
-The gate is `gate` in `<repo>/factory/config.json`: a list of shell commands. Run each, in
-order, from the worktree root; the gate is green only when every command exits 0. If
-`config.json` has no `gate`, no gate is configured: write `Gate: none configured` in your
-review, and never invent a command to stand in for it.
+The gate is `gate` in `<repo>/factory/config.json`: a list of shell commands, green only when
+every command exits 0. Run the full gate with `bun <repo>/factory/cli.ts gate` from the worktree
+root: it runs each command in order from there while holding one of the machine's few gate slots
+(shared by every project), so it may first wait for a slot; it exits 0 only when the gate is
+green, and otherwise names the failing command. It can take many minutes: run it the way your
+harness runs long commands (in the background and waited on, or with no short timeout), never
+under a short timeout, which would kill a queued run. If `config.json` has no `gate`,
+no gate is configured, and the command prints `none configured`: write `Gate: none configured`
+in your review, and never invent a command to stand in for it. Targeted runs while iterating
+(one test file, a typecheck, one changed spec) stay direct: run those yourself, never through
+`cli.ts gate`.
 
 ## Do (the defaults)
 1. Run the gate yourself, unless your rules say this review doesn't need it. Red is blocking.

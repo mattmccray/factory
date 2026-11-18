@@ -192,6 +192,33 @@ describe('overlay hook and gate (AC3)', () => {
     expect(at(files, SKILL)).toContain('**Post-merge check.**');
   });
 
+  test('every full gate runs through `cli.ts gate`, as a long command; targeted runs stay direct (gate queue)', () => {
+    const flat = (t: string): string => t.replace(/\s+/g, ' ');
+    const longRun = 'the way your harness runs long commands (in the background and waited on, or with no short timeout), never under a short timeout';
+    for (const path of [agent('builder'), agent('approver'), agent('alpha'), agent('beta-2')]) {
+      const text = at(files, path);
+      const from = text.indexOf('## The gate');
+      const section = flat(text.slice(from, text.indexOf('\n## ', from + 1)));
+      expect({ path, cmd: section.includes('Run the full gate with `bun <repo>/factory/cli.ts gate` from the worktree root') }).toEqual({ path, cmd: true });
+      expect({ path, long: section.includes(longRun) }).toEqual({ path, long: true });
+      expect({ path, none: section.includes('no gate is configured') && section.includes('write `Gate: none configured`') }).toEqual({ path, none: true });
+      expect({ path, targeted: section.includes('Targeted runs while iterating (one test file, a typecheck, one changed spec) stay direct') }).toEqual({ path, targeted: true });
+      // Harness-neutral (decision 9): never only Claude Code's Bash tool.
+      expect({ path, neutral: !/\bBash\b|run_in_background/.test(section) }).toEqual({ path, neutral: true });
+    }
+    const skill = at(files, SKILL);
+    const merge = flat(skill.slice(skill.indexOf('**Post-merge check.**'), skill.indexOf('- Then **archive**')));
+    expect(merge).toContain('Run it with `bun factory/cli.ts gate` from `<R>`');
+    expect(merge).toContain(longRun);
+    expect(merge).toContain('no gate is configured');
+    expect(merge).toContain('tell the user so');
+    const landing = flat(skill.slice(skill.indexOf('2. **The gate**, in the epic worktree'), skill.indexOf('3. **Red**')));
+    expect(landing).toContain("`bun <R>/factory/cli.ts gate` from the epic worktree's root");
+    expect(landing).toContain(longRun);
+    expect(landing).toContain('say so and go on');
+    expect(/\bBash\b|run_in_background/.test(merge + landing)).toBe(false);
+  });
+
   test('the skill defers reviewer keys to config and keeps the delivery and verdict rules', () => {
     const text = at(files, SKILL);
     expect(text).toContain('`reviewers` in `<R>/factory/config.json`');
@@ -657,13 +684,15 @@ describe('the customize interview in SKILL.md', () => {
     // `factory <X.Y.Z>` hashes as `factory <version>`, so a release no longer breaks the pins.
     // Job 087 (spec question escalation) updated the spec-writer hash: it reads `rework-*.md` as
     // binding, and each open item states its question, assumed answer, and alternatives.
+    // Job 096 (gate queue) updated the builder, approver, and reviewer hashes: "The gate" runs the
+    // full gate with `bun <repo>/factory/cli.ts gate`, as a long command.
     const before: Record<string, string> = {
       [EXPLORE]: 'c62fbd462cc7333e239883a489b2f0fe1d322f460a4dc1f52881c8226fffcde5',
       [agent('spec-writer')]: '4ca6cf38763a8ee24cf0825e61c336c0dd4708cecf0228132e8ce111bac94c10',
-      [agent('builder')]: '31bd61d3b6d55b57eb87e367c6cdcd7f357a94f19e9a05e36f49d3513c873120',
-      [agent('approver')]: 'e3571bff3055baade18a1490ba3318990e540df2ea53d50a97b88e3afc6f8170',
-      [agent('alpha')]: '6805505208865f1423e581be7799e0f812aa2cb598caf200ee373c19dc112b02',
-      [agent('beta-2')]: 'c5f3e25793e91ee5d40f188c1b8881931e38ce5678a18b6d9e29f4f34620b22f',
+      [agent('builder')]: 'a395c608a2fb838294ffca9e6b979109259986b441fa3f3bbaff70b9292b09c0',
+      [agent('approver')]: 'c66d31ac9d672bcb86bc5c45c0f19edd7c63cc2f294fef4464d0a1b8f0319ecc',
+      [agent('alpha')]: 'c5e6576a2b4346920ce1242f2cebfcc1b8d8a7471a91d75eeecd368a6239d643',
+      [agent('beta-2')]: '0c95b4e158d0f0069c6a01253415858a026f958a15003a9c20c5aa8e947859ce',
     };
     const { files } = renderClaudeCode({ config: config() });
     const now: Record<string, string> = {};
@@ -727,13 +756,14 @@ describe('per-role model from config.roles', () => {
     // Job 053 updated the EXPLORE hash (epics: the size check, plan resume, plan format, Finish).
     // Job 064 re-pinned every hash to the stamp-normalized form (pinSha), independent of VERSION.
     // Job 087 updated the spec-writer hash (`rework-*.md` is binding; the open-item format).
+    // Job 096 updated the builder, approver, and reviewer hashes ("The gate" runs `cli.ts gate`).
     const before: Record<string, string> = {
       [EXPLORE]: 'c62fbd462cc7333e239883a489b2f0fe1d322f460a4dc1f52881c8226fffcde5',
       [agent('spec-writer')]: '4ca6cf38763a8ee24cf0825e61c336c0dd4708cecf0228132e8ce111bac94c10',
-      [agent('builder')]: '31bd61d3b6d55b57eb87e367c6cdcd7f357a94f19e9a05e36f49d3513c873120',
-      [agent('approver')]: 'e3571bff3055baade18a1490ba3318990e540df2ea53d50a97b88e3afc6f8170',
-      [agent('alpha')]: '6805505208865f1423e581be7799e0f812aa2cb598caf200ee373c19dc112b02',
-      [agent('beta-2')]: 'c5f3e25793e91ee5d40f188c1b8881931e38ce5678a18b6d9e29f4f34620b22f',
+      [agent('builder')]: 'a395c608a2fb838294ffca9e6b979109259986b441fa3f3bbaff70b9292b09c0',
+      [agent('approver')]: 'c66d31ac9d672bcb86bc5c45c0f19edd7c63cc2f294fef4464d0a1b8f0319ecc',
+      [agent('alpha')]: 'c5e6576a2b4346920ce1242f2cebfcc1b8d8a7471a91d75eeecd368a6239d643',
+      [agent('beta-2')]: '0c95b4e158d0f0069c6a01253415858a026f958a15003a9c20c5aa8e947859ce',
     };
     for (const c of [config(), config({ roles: {} }), config({ roles: { builder: { runner: 'claude' } } })]) {
       const { files } = renderClaudeCode({ config: c });

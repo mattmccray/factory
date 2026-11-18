@@ -8,6 +8,7 @@
 //   prune
 //   backlog                                       (backlog.ts; read-only)
 //   doctor
+//   gate                                          (gate.ts; the configured gate under a machine-wide slot)
 //   epic start|event|next|show|abandon <slug> …   (epic.ts)
 // This is everything the installed, self-contained `factory/cli.ts` carries (`installed.ts`).
 // The source CLI (`index.ts`) adds `init` and `upgrade` on top.
@@ -18,6 +19,7 @@ import { abandonJob } from './abandon';
 import { formatBacklog, readBacklog } from './backlog';
 import { archiveEpic, archiveJob, archivedIds, isEpicTerminal, isTerminal, localJobIds, readLocalEpic, readLocalJob } from './archive';
 import { doctor } from './doctor';
+import { runGate } from './gate';
 import { EPIC_USAGE, runEpic } from './epic';
 import { branchExists, resolveTarget } from './git';
 import { pruneAll } from './prune';
@@ -29,7 +31,8 @@ export interface Io {
   stderr: (line: string) => void;
   registry?: string; // the Andon registry file `init` registers in and `projects` lists and prunes (source CLI only); absent: none
   now?: () => Date; // drives `show`'s open spans and `prune`'s settle check; event timestamps always come from the store's clock
-  env?: Readonly<Record<string, string | undefined>>; // where the usage reader finds Claude Code's transcripts (`CLAUDE_CONFIG_DIR`, `HOME`); absent: process.env
+  env?: Readonly<Record<string, string | undefined>>; // where the usage reader finds Claude Code's transcripts (`CLAUDE_CONFIG_DIR`, `HOME`), and `gate` and `doctor` the machine's `ANDON_HOME`; absent: process.env
+  cwd?: string; // where `gate` runs its commands; absent: process.cwd()
 }
 
 /** The usage reader `event`, `abandon`, and `epic` record spend with: Claude Code's, for the repo root. */
@@ -45,6 +48,7 @@ export const USAGE = {
   archive: 'usage: archive <id> | --all [--force]',
   prune: 'usage: prune',
   backlog: 'usage: backlog',
+  gate: 'usage: gate',
   ...EPIC_USAGE,
   // The installed CLI's top-level usage line; `doctor`, `abandon`, `archive`, and `prune` are documented in docs/contract/v1.md.
   all: 'usage: claim <slug> [k=v …] | event <id> <type> [k=v …] | rebuild <id>|--all | show <id> | backlog',
@@ -53,11 +57,17 @@ export const USAGE = {
 // Runs one core command; an unknown or missing command is a usage error naming `usage`.
 export async function dispatchCore(argv: readonly string[], io: Io, usage: string = USAGE.all): Promise<number> {
   const [cmd, ...rest] = argv;
+  const andonHome = (io.env ?? process.env).ANDON_HOME;
   if (cmd === 'doctor') {
     // A bad config.json is a finding here, not a crash before dispatch.
-    const findings = await doctor(io.root);
+    const findings = await doctor(io.root, { andonHome });
     for (const f of findings) io.stdout(f.line);
     return findings.every((f) => f.ok) ? 0 : 1;
+  }
+  if (cmd === 'gate') {
+    // It reads the main checkout's config.json itself (`io.root`), with its own one-line reasons.
+    if (rest.length > 0) throw new Error(USAGE.gate);
+    return runGate({ root: io.root, cwd: io.cwd ?? process.cwd(), andonHome, stdout: io.stdout });
   }
   if (cmd === 'backlog') {
     // Read-only and tolerant: it needs no config.json, and a missing file is an empty group.

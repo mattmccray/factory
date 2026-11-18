@@ -14,7 +14,7 @@ import { realServiceHost } from './servicehost';
 process.exitCode = await run(
   process.argv.slice(2),
   {
-    root: join(process.cwd(), 'factory'),
+    root: join(process.cwd(), 'factory'), // `gate` finds the main checkout's through git instead (index.ts) // `gate` finds the main checkout's through git instead (index.ts)
     registry: registryPath(process.env.ANDON_HOME), // init registers the project with Andon
     peers: peersPath(process.env.ANDON_HOME), // `peers` lists, adds, and removes the Andon peers there
     stdout: (line) => console.log(line),
