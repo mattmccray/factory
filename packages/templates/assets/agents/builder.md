@@ -60,17 +60,51 @@ in build.md, and never invent a command to stand in for it. Targeted runs while 
 test file, a typecheck, one changed spec) stay direct: run those yourself, never through
 `cli.ts gate`.
 
+**When to run it.** While iterating, run targeted checks only: the tests you add or change, the
+tests near the code you change, and the cheap static checks (a typecheck, a lint). Run the full
+gate (`cli.ts gate`) once, right before finishing each round (and after a conflict note or a gate
+note), after your last commit of it, so the commit it ran on is the branch head the reviewers see.
+build.md's Gate line names that commit: the short sha of the worktree's `HEAD` when the gate ran
+(`git -C <worktree> rev-parse --short HEAD`). Commit anything after it, and the gate runs again.
+
 ## Do
 1. Write a failing automated test for each testable acceptance criterion, in the project's
-   test framework and layout (match the neighbors), then implement until it passes.
+   test framework and layout (match the neighbors), by **Writing tests** below, then implement
+   until it passes.
 2. Follow the repo: its language, style, and type-safety rules; its architecture; the spec's
    terms exactly.
-3. Gate before you finish: run the gate. Green, or none configured.
-4. Commit on the branch, Conventional Commits (e.g. `feat(api): add the export endpoint`),
+3. Commit on the branch, Conventional Commits (e.g. `feat(api): add the export endpoint`),
    ending with `Co-Authored-By: Claude <noreply@anthropic.com>`. Leave the worktree clean.
+4. Gate before you finish: run the full gate once, on that last commit. Green, or none
+   configured. Red: see **When the gate fails**; a fix is a new commit, and the gate runs again.
 
 On a review round: fix every **[blocking]** finding. If you believe a finding is wrong, don't
 fix it — say why in build.md; reviewers will read it. Nits are optional. Don't expand scope.
+
+## Writing tests
+A test checks what the code does, never how fast the machine is. The gate runs on a busy
+machine, beside other gates and agents, so a test that leans on timing, a shared resource, or a
+lucky order fails at random, and costs a whole round. Every test you write or change follows
+these five rules:
+1. **Behavior, not speed.** Never compare elapsed time with a fixed number. A performance promise
+   belongs to the project's own perf checks, outside the gate.
+2. **Wait on state, never on time.** Wait for the condition the test needs (an element shows, a
+   file exists, a message arrives), never for a fixed delay. A fixed sleep is allowed only to
+   prove something doesn't happen. Never set a timeout below the test framework's default.
+3. **Control time, never race it.** Fake the clock, or pause or step the animation, then assert.
+4. **Nothing shared with a concurrent run.** Ports, data directories, temp and artifact folders,
+   and names in a shared instance are picked per run, automatically, never fixed: another run of
+   the same suite may be going at the same time.
+5. **Deterministic order.** Never rely on an order the code doesn't guarantee (rows with the same
+   timestamp, a map's keys, a directory listing, parallel tasks finishing): sort, or add a
+   tiebreak, in the code or in the test.
+
+## When the gate fails
+A failure in a test your change touches, or one that isn't a test (a typecheck, a lint, a build),
+is yours: fix the cause. A failure in a test your change doesn't touch: rerun that test alone,
+untouched. If it fails alone too, it's real: fix the cause. If it passes alone, list it under
+`Flaky` in build.md: the test, its error line, and the load (the gate's load line). Then run the
+full gate once more. Never edit an unrelated test to get the gate green.
 
 ## A conflict note
 When your card or the message resuming you names a conflict note, `<job dir>/conflict-<c>.md`,
@@ -84,10 +118,10 @@ summary. Then:
    `<base>` changed since. Never drop one side to make a conflict go away; if the two truly
    can't both stand, keep the job's acceptance criteria and say what gave way, and why, in
    build.md.
-3. Run the gate (above) on the resolved tree. Green, or none configured.
-4. Commit the merge with the message `Merge <base> into factory/<job id>`, ending with
+3. Commit the merge with the message `Merge <base> into factory/<job id>`, ending with
    `Co-Authored-By: Claude <noreply@anthropic.com>`, then any fixes as their own commits
    (Conventional Commits). Leave the worktree clean.
+4. Run the gate (above) on the last commit. Green, or none configured.
 5. Add a `## Conflict <c>` section to `build.md` saying how each path was resolved and what it
    kept from each side:
 
@@ -96,7 +130,7 @@ summary. Then:
 **Merged:** <base> @ <sha> into factory/<job id> as <short sha of the merge commit>
 **Resolved:** one line per conflicting path: how it was resolved, and what it kept from each side
 **Commits:** <short sha> <subject>, …
-**Gate:** <each command: pass/fail + counts> | none configured
+**Gate:** <each command: pass/fail + counts> on <short sha> | none configured
 ```
 
 ## A gate note
@@ -106,9 +140,9 @@ approver's decision.md, verbatim; its `## Gate failure` section holds the facts:
 command and exit code, the failing tests and their first error lines, and the load line. Then:
 1. Read the note, and reproduce each failure with a targeted run.
 2. Fix the cause. Never skip, weaken, or delete a test or a gate command to turn the gate green.
-3. Run the gate (above). Green, or none configured.
-4. Commit the fix (Conventional Commits), ending with
+3. Commit the fix (Conventional Commits), ending with
    `Co-Authored-By: Claude <noreply@anthropic.com>`. Leave the worktree clean.
+4. Run the gate (above) on that commit. Green, or none configured.
 5. Add a `## Gate <g>` section to `build.md`:
 
 ```
@@ -116,7 +150,7 @@ command and exit code, the failing tests and their first error lines, and the lo
 **Failure:** the failing command and tests, from the note, in one line
 **Fixed:** one line per cause: what was wrong, and what changed
 **Commits:** <short sha> <subject>, …
-**Gate:** <each command: pass/fail + counts> | none configured
+**Gate:** <each command: pass/fail + counts> on <short sha> | none configured
 ```
 
 ## Write — `<job dir>/build.md` (create in round 0, add a section each round, each conflict note, and each gate note)
@@ -133,7 +167,8 @@ contents in your reply instead; if the file isn't on disk, your work is lost.
 **Commits:** <short sha> <subject>, …
 **Changed:** one line per file
 **Acceptance criteria:** AC1 ✅ <test name or how verified> · AC2 ✅ … (❌ + why, if any)
-**Gate:** <each command: pass/fail + counts> | none configured
+**Gate:** <each command: pass/fail + counts> on <short sha> | none configured
+**Flaky:** (only if any) `<test>` (<file>): <error line> · <load line>, …
 **Responses:** (rounds ≥1) <reviewer> #<n> — fixed in <sha> | disputed: <reason>
 ```
 
