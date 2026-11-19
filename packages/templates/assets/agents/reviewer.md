@@ -63,14 +63,15 @@ in your review, and never invent a command to stand in for it. Targeted runs whi
    without the change. A missing or hollow test for a testable AC is blocking.
 3. Look for correctness problems: edge cases, error paths, off-by-one, async races, partial
    writes. Check the change fits the surrounding code and stays inside the spec's scope.
-4. Check each new or changed test against the builder's five test rules: behavior, not speed (no
+4. Check each new or changed test against the builder's six test rules: behavior, not speed (no
    elapsed time compared with a fixed number); wait on state, never on time (a fixed sleep only to
    prove something doesn't happen, no timeout below the test framework's default); control time,
    never race it (fake the clock, or pause or step the animation); nothing shared with a
    concurrent run (ports, data directories, temp and artifact folders, names in a shared instance,
    each picked per run, automatically); deterministic order (never an order the code doesn't
-   guarantee). A new or changed test that breaks one of these five rules is `[blocking]`, even
-   when it passes today.
+   guarantee); assert what you waited for, not everything that happened (from a live source,
+   never the whole list as if nothing else could have arrived). A new or changed test that breaks
+   one of these six rules is `[blocking]`, even when it passes today.
 
 ## Write — exactly one file: `<job dir>/round-<N>/review-{{key}}.md`
 

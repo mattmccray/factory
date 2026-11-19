@@ -736,13 +736,15 @@ describe('the customize interview in SKILL.md', () => {
     // the builder gains the gate-run discipline, the Gate line's commit, "Writing tests", and "When
     // the gate fails"; reviewers default to targeted checks and block rule-breaking tests; the
     // spec-writer forbids speed budgets; the approver always runs the full gate and reads `Flaky`.
+    // The sixth test rule (assert what you waited for, not everything that happened) updated the
+    // builder and reviewer hashes: the builder's "Writing tests" and the reviewers' rule list.
     const before: Record<string, string> = {
       [EXPLORE]: 'c62fbd462cc7333e239883a489b2f0fe1d322f460a4dc1f52881c8226fffcde5',
       [agent('spec-writer')]: 'b837c180db6b5f9680c4727b475151168897363a2cd6530a97e496304d779437',
-      [agent('builder')]: '7c21477353dae0742c6d7c0846462216ae547de3f8c5978a9ed50013e31881d3',
+      [agent('builder')]: '9d1fe9e98571afa34e42580ae2d5f290bc722446731547e193112ed16afc5470',
       [agent('approver')]: '4395fa1a04660f93a466ea3b1562005a56fbe87cc0194336e34d6b627231ca9a',
-      [agent('alpha')]: 'bc0f32e0690402d24285ee952fb5d30ae155ac2594895f252f46246716b3828b',
-      [agent('beta-2')]: '018a753eef9690b88c8114f59f040c690b177acfd7cfc5d8bd64960b618beeda',
+      [agent('alpha')]: '258368f80f59beba87c899937be1447f31678edf3240a5bb5febd3d48ac6f4b1',
+      [agent('beta-2')]: 'eb7596f1decf7340ff266fb5fe1ab21236b8935eec691351cf78f57c565e06e3',
     };
     const { files } = renderClaudeCode({ config: config() });
     const now: Record<string, string> = {};
@@ -809,13 +811,14 @@ describe('per-role model from config.roles', () => {
     // Job 096 updated the builder, approver, and reviewer hashes ("The gate" runs `cli.ts gate`).
     // Job 097 updated the builder and approver hashes (REWORK, a gate note, and `gate-*.md` reads).
     // Job 098 updated the spec-writer, builder, approver, and reviewer hashes (test discipline).
+    // The sixth test rule updated the builder and reviewer hashes (assert what you waited for).
     const before: Record<string, string> = {
       [EXPLORE]: 'c62fbd462cc7333e239883a489b2f0fe1d322f460a4dc1f52881c8226fffcde5',
       [agent('spec-writer')]: 'b837c180db6b5f9680c4727b475151168897363a2cd6530a97e496304d779437',
-      [agent('builder')]: '7c21477353dae0742c6d7c0846462216ae547de3f8c5978a9ed50013e31881d3',
+      [agent('builder')]: '9d1fe9e98571afa34e42580ae2d5f290bc722446731547e193112ed16afc5470',
       [agent('approver')]: '4395fa1a04660f93a466ea3b1562005a56fbe87cc0194336e34d6b627231ca9a',
-      [agent('alpha')]: 'bc0f32e0690402d24285ee952fb5d30ae155ac2594895f252f46246716b3828b',
-      [agent('beta-2')]: '018a753eef9690b88c8114f59f040c690b177acfd7cfc5d8bd64960b618beeda',
+      [agent('alpha')]: '258368f80f59beba87c899937be1447f31678edf3240a5bb5febd3d48ac6f4b1',
+      [agent('beta-2')]: 'eb7596f1decf7340ff266fb5fe1ab21236b8935eec691351cf78f57c565e06e3',
     };
     for (const c of [config(), config({ roles: {} }), config({ roles: { builder: { runner: 'claude' } } })]) {
       const { files } = renderClaudeCode({ config: c });
@@ -2228,6 +2231,8 @@ describe('test discipline in the managed templates (job 098)', () => {
     '**Control time, never race it.** Fake the clock, or pause or step the animation, then assert.',
     '**Nothing shared with a concurrent run.** Ports, data directories, temp and artifact folders, and names in a shared instance are picked per run, automatically',
     '**Deterministic order.** Never rely on an order the code doesn\'t guarantee',
+    '**Assert what you waited for, not everything that happened.** From a live source',
+    'never assert the whole list as if nothing else could have arrived',
   ];
 
   test('AC1: the builder runs targeted checks while iterating and the full gate once, right before finishing each round', () => {
@@ -2300,12 +2305,12 @@ describe('test discipline in the managed templates (job 098)', () => {
     }
   });
 
-  test('AC3: the reviewer makes a new or changed test that breaks one of the five rules [blocking]', () => {
+  test('AC3: the reviewer makes a new or changed test that breaks one of the six rules [blocking]', () => {
     for (const c of configs) {
       for (const reviewer of reviewersOf(c)) {
         const doIt = section(reviewer, 'Do (the defaults)');
-        expect(doIt).toContain('A new or changed test that breaks one of these five rules is `[blocking]`');
-        for (const rule of ['behavior, not speed', 'wait on state, never on time', 'control time, never race it', 'nothing shared with a concurrent run', 'deterministic order']) {
+        expect(doIt).toContain('A new or changed test that breaks one of these six rules is `[blocking]`');
+        for (const rule of ['behavior, not speed', 'wait on state, never on time', 'control time, never race it', 'nothing shared with a concurrent run', 'deterministic order', 'assert what you waited for, not everything that happened']) {
           expect({ rule, found: doIt.includes(rule) }).toEqual({ rule, found: true });
         }
       }
@@ -2387,7 +2392,7 @@ describe('the testing guide, docs/testing.md (job 098, AC7)', () => {
     const want: Record<string, string[]> = {
       [HEADINGS[0] ?? '']: ['long tail', '0.9999', '2,000', 'six full runs'],
       [HEADINGS[1] ?? '']: ['`factory gate`', 'slot', 'The builder', 'reviewer', 'The approver always', 'REWORK', 'back to the builder', 'rerun', '`Flaky`'],
-      [HEADINGS[2] ?? '']: ['Behavior, not speed', 'Wait on state, never on time', 'Control time, never race it', 'Nothing shared with a concurrent run', 'Deterministic order', 'Why:'],
+      [HEADINGS[2] ?? '']: ['Behavior, not speed', 'Wait on state, never on time', 'Control time, never race it', 'Nothing shared with a concurrent run', 'Deterministic order', 'Assert what you waited for, not everything that happened', 'Why:'],
       [HEADINGS[3] ?? '']: ['ports', 'data', 'artifact', 'override', 'One retry in the full run only', 'retry a failed test once', 'print', 'median', 'quiet machine', 'home-grown queue'],
       [HEADINGS[4] ?? '']: ['factory/roles/builder.md', 'factory/roles/<key>.md', 'targeted-check commands', 'shared-instance'],
       [HEADINGS[5] ?? '']: ['concurrent full runs', 'no retries', 'under load'],

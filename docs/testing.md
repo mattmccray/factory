@@ -68,7 +68,7 @@ project finds the tests to fix.
 
 ## 3. Writing tests
 
-Five rules. Each is in the builder's defaults, and a reviewer blocks a new or changed test that
+Six rules. Each is in the builder's defaults, and a reviewer blocks a new or changed test that
 breaks one.
 
 1. **Behavior, not speed.** Never compare elapsed time with a fixed number. Why: the same code
@@ -93,6 +93,15 @@ breaks one.
    tiebreak, in the code or in the test. Why: an unspecified order is usually stable on a quiet
    machine and changes under load; two rows written in the same millisecond with no tiebreak cost
    real jobs a full rework round each.
+6. **Assert what you waited for, not everything that happened.** From a live source (a stream,
+   a log, recorded calls or requests, a file watcher, a queue), find the items the test needs, or
+   check the first few it waited for; never assert the whole list as if nothing else could have
+   arrived. Anything the setup did (files written, messages sent, servers started) may still be
+   landing when the code under test starts: let it settle first, or expect it. A test that is
+   about absence says so and proves it as rule 2 allows. Why: "exactly these and nothing else"
+   quietly claims that nothing else happened yet, which holds on a quiet machine, where a late
+   event comes after the check, and fails under load, where the check comes later. A stream test
+   that matched the whole event list once blocked a release this way.
 
 ## 4. What a project must provide
 

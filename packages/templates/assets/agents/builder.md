@@ -85,7 +85,7 @@ fix it — say why in build.md; reviewers will read it. Nits are optional. Don't
 A test checks what the code does, never how fast the machine is. The gate runs on a busy
 machine, beside other gates and agents, so a test that leans on timing, a shared resource, or a
 lucky order fails at random, and costs a whole round. Every test you write or change follows
-these five rules:
+these six rules:
 1. **Behavior, not speed.** Never compare elapsed time with a fixed number. A performance promise
    belongs to the project's own perf checks, outside the gate.
 2. **Wait on state, never on time.** Wait for the condition the test needs (an element shows, a
@@ -98,6 +98,10 @@ these five rules:
 5. **Deterministic order.** Never rely on an order the code doesn't guarantee (rows with the same
    timestamp, a map's keys, a directory listing, parallel tasks finishing): sort, or add a
    tiebreak, in the code or in the test.
+6. **Assert what you waited for, not everything that happened.** From a live source (a stream, a
+   log, recorded calls, a file watcher), find the items the test needs, or check the first few it
+   waited for; never assert the whole list as if nothing else could have arrived. What the setup
+   did may still be landing when the code under test starts: let it settle, or expect it.
 
 ## When the gate fails
 A failure in a test your change touches, or one that isn't a test (a typecheck, a lint, a build),
