@@ -8,6 +8,12 @@ import { join as join6 } from "path";
 import { hostname as hostname2 } from "os";
 import { join as join5 } from "path";
 
+// packages/contract/src/upgrading.ts
+var RELEASE_VERSION = /^(\d+)\.(\d+)\.(\d+)$/;
+function isReleaseVersion(v) {
+  return RELEASE_VERSION.test(v);
+}
+
 // packages/contract/src/contract.ts
 var WORKING_STAGES = ["claimed", "spec", "build", "review", "approve"];
 var workingStage = (stage) => WORKING_STAGES.find((w) => w === stage) ?? null;
@@ -59,7 +65,7 @@ function noExtraKeys(obj, allowed, what) {
 function parseConfig(raw) {
   if (!isRecord(raw))
     throw new Error("config: must be a JSON object");
-  noExtraKeys(raw, ["schema", "name", "reviewers", "maxRound", "dashboard", "gate", "roles", "merge", "archive", "epic"], "config");
+  noExtraKeys(raw, ["schema", "name", "reviewers", "maxRound", "dashboard", "gate", "roles", "merge", "archive", "epic", "overlayReviewed"], "config");
   if (raw.schema !== SCHEMA)
     throw new Error(`config: schema must be "${SCHEMA}"`);
   const { reviewers, maxRound, dashboard } = raw;
@@ -96,7 +102,14 @@ function parseConfig(raw) {
     config.archive = parseArchive(raw.archive);
   if (raw.epic !== undefined)
     config.epic = parseEpic(raw.epic);
+  if (raw.overlayReviewed !== undefined)
+    config.overlayReviewed = parseOverlayReviewed(raw.overlayReviewed);
   return config;
+}
+function parseOverlayReviewed(v) {
+  if (typeof v !== "string" || !isReleaseVersion(v))
+    throw new Error('config: overlayReviewed must be a release version string X.Y.Z (no "v")');
+  return v;
 }
 function parseEpic(epic) {
   if (!isRecord(epic))
@@ -649,7 +662,7 @@ function apply(s, e, ctx) {
       if (e.role === "reviewer" && key !== null && (verdict === "PASS" || verdict === "CHANGES")) {
         if (round === s.round && Object.hasOwn(s.reviews, key))
           s.reviews[key] = verdict;
-      } else if (e.role === "approver" && (verdict === "APPROVE" || verdict === "ESCALATE")) {
+      } else if (e.role === "approver" && (verdict === "APPROVE" || verdict === "ESCALATE" || verdict === "REWORK")) {
         s.decision = verdict;
       }
       return;
@@ -673,6 +686,13 @@ function apply(s, e, ctx) {
       return;
     case "merge.conflicted":
       s.conflicts += 1;
+      s.maxRound = s.round + 2;
+      s.note = e.reason;
+      s.decision = null;
+      enterStage(s, "build", e.ts);
+      return;
+    case "gate.failed":
+      s.gateFailures += 1;
       s.maxRound = s.round + 2;
       s.note = e.reason;
       s.decision = null;
@@ -725,6 +745,7 @@ function project(events) {
     history: [],
     reworks: 0,
     conflicts: 0,
+    gateFailures: 0,
     decision: null,
     note: "",
     stoppedBy: null,
@@ -1199,7 +1220,7 @@ var spawnGit = async (args, { cwd, input }) => {
 };
 var EMPTY_ARCHIVE = { tip: null, jobs: new Map, epics: new Map };
 var HEX_SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
-var TOP_MD = /^(feature|spec|build|decision|rework-\d+|conflict-\d+)\.md$/;
+var TOP_MD = /^(feature|spec|build|decision|rework-\d+|conflict-\d+|gate-\d+)\.md$/;
 var ROUND_MD = /^round-\d+\/[^/]+\.md$/;
 var REGULAR = /^100(644|755)$/;
 var decoder = new TextDecoder("utf-8", { ignoreBOM: true });
@@ -2242,7 +2263,8 @@ var num = (name) => Number(name.match(/\d+/)?.[0] ?? 0);
 function readingOrder(top, rounds, reviewers) {
   const reworks = top.filter((f) => /^rework-\d+\.md$/.test(f)).sort((a, b) => num(a) - num(b));
   const conflicts = top.filter((f) => /^conflict-\d+\.md$/.test(f)).sort((a, b) => num(a) - num(b));
-  const paths = ["feature.md", "spec.md", "build.md", ...reworks, ...conflicts, "decision.md"].filter((f) => top.includes(f));
+  const gates = top.filter((f) => /^gate-\d+\.md$/.test(f)).sort((a, b) => num(a) - num(b));
+  const paths = ["feature.md", "spec.md", "build.md", ...reworks, ...conflicts, ...gates, "decision.md"].filter((f) => top.includes(f));
   const rank = (f) => {
     const i = reviewers.indexOf(f.replace(/^review-|\.md$/g, ""));
     return i === -1 ? reviewers.length : i;

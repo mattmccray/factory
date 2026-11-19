@@ -1,7 +1,68 @@
-// factory 0.7.0 · managed file, do not edit: it is replaced on upgrade. Project settings go in the overlay: factory/config.json
+// factory 0.8.0 · managed file, do not edit: it is replaced on upgrade. Project settings go in the overlay: factory/config.json
 // packages/cli/src/core.ts
-import { readFile as readFile7 } from "fs/promises";
-import { dirname as dirname8, join as join11, resolve as resolve7 } from "path";
+import { readFile as readFile9 } from "fs/promises";
+import { dirname as dirname9, join as join13, resolve as resolve8 } from "path";
+
+// packages/contract/src/upgrading.ts
+var RELEASE_VERSION = /^(\d+)\.(\d+)\.(\d+)$/;
+function isReleaseVersion(v) {
+  return RELEASE_VERSION.test(v);
+}
+function compareVersions(a, b) {
+  const pa = RELEASE_VERSION.exec(a);
+  const pb = RELEASE_VERSION.exec(b);
+  if (pa === null)
+    throw new Error(`not a release version (X.Y.Z): ${JSON.stringify(a)}`);
+  if (pb === null)
+    throw new Error(`not a release version (X.Y.Z): ${JSON.stringify(b)}`);
+  for (const i of [1, 2, 3]) {
+    const d = Number(pa[i]) - Number(pb[i]);
+    if (d !== 0)
+      return d;
+  }
+  return 0;
+}
+var UNRELEASED = /^## Unreleased[ \t]*$/;
+var RELEASED = /^## v(\d+\.\d+\.\d+) \(\d{4}-\d{2}-\d{2}\)[ \t]*$/;
+function parseUpgrading(text) {
+  const out = [];
+  let current = null;
+  const close = () => {
+    if (current === null)
+      return;
+    const lines = [...current.lines];
+    while (lines.length > 1 && (lines[lines.length - 1] ?? "").trim() === "")
+      lines.pop();
+    out.push({ version: current.version, text: lines.join(`
+`), empty: lines.slice(1).every((l) => l.trim() === "") });
+    current = null;
+  };
+  for (const line of text.split(`
+`)) {
+    if (line.startsWith("## ")) {
+      close();
+      if (UNRELEASED.test(line))
+        current = { version: null, lines: [line] };
+      else {
+        const m = RELEASED.exec(line);
+        if (m?.[1] !== undefined)
+          current = { version: m[1], lines: [line] };
+      }
+      continue;
+    }
+    current?.lines.push(line);
+  }
+  close();
+  return out;
+}
+function isNewerThan(section, since) {
+  if (since === null || section.version === null)
+    return true;
+  return compareVersions(section.version, since) > 0;
+}
+function upgradingNotes(sections, since, upTo = null) {
+  return sections.filter((s) => !s.empty && isNewerThan(s, since) && (upTo === null || s.version === null || compareVersions(s.version, upTo) <= 0));
+}
 
 // packages/contract/src/contract.ts
 var WORKING_STAGES = ["claimed", "spec", "build", "review", "approve"];
@@ -93,7 +154,7 @@ function noExtraKeys(obj, allowed, what) {
 function parseConfig(raw) {
   if (!isRecord(raw))
     throw new Error("config: must be a JSON object");
-  noExtraKeys(raw, ["schema", "name", "reviewers", "maxRound", "dashboard", "gate", "roles", "merge", "archive", "epic"], "config");
+  noExtraKeys(raw, ["schema", "name", "reviewers", "maxRound", "dashboard", "gate", "roles", "merge", "archive", "epic", "overlayReviewed"], "config");
   if (raw.schema !== SCHEMA)
     throw new Error(`config: schema must be "${SCHEMA}"`);
   const { reviewers, maxRound, dashboard } = raw;
@@ -130,7 +191,14 @@ function parseConfig(raw) {
     config.archive = parseArchive(raw.archive);
   if (raw.epic !== undefined)
     config.epic = parseEpic(raw.epic);
+  if (raw.overlayReviewed !== undefined)
+    config.overlayReviewed = parseOverlayReviewed(raw.overlayReviewed);
   return config;
+}
+function parseOverlayReviewed(v) {
+  if (typeof v !== "string" || !isReleaseVersion(v))
+    throw new Error('config: overlayReviewed must be a release version string X.Y.Z (no "v")');
+  return v;
 }
 function parseEpic(epic) {
   if (!isRecord(epic))
@@ -357,6 +425,9 @@ function parseEventInput(type, fields, ctx) {
     case "merge.conflicted":
       allow("reason");
       return { type, reason: str(fields, "reason") };
+    case "gate.failed":
+      allow("reason");
+      return { type, reason: str(fields, "reason") };
     case "job.merged":
       allow("sha");
       return { type, sha: str(fields, "sha") };
@@ -370,8 +441,9 @@ function parseEventInput(type, fields, ctx) {
   }
 }
 var CONFLICT_LIMIT = 2;
+var GATE_FAILURE_LIMIT = 2;
 function derive(prior) {
-  const s = { stage: null, round: 0, maxRound: 0, reviewers: [], finished: new Set, humanApproved: false, conflicts: 0, stoppedFrom: null };
+  const s = { stage: null, round: 0, maxRound: 0, reviewers: [], finished: new Set, humanApproved: false, conflicts: 0, gateFailures: 0, approverDecision: null, stoppedFrom: null };
   for (const e of prior) {
     switch (e.type) {
       case "job.claimed":
@@ -380,6 +452,7 @@ function derive(prior) {
         break;
       case "stage.entered":
         s.stage = e.stage;
+        s.approverDecision = null;
         break;
       case "round.started":
         s.stage = "review";
@@ -390,6 +463,8 @@ function derive(prior) {
       case "agent.finished":
         if (e.role === "reviewer" && e.key !== undefined && e.verdict !== undefined && e.round === s.round)
           s.finished.add(e.key);
+        if (e.role === "approver" && e.verdict !== undefined)
+          s.approverDecision = e.verdict;
         break;
       case "job.escalated":
         s.stoppedFrom = stoppedAt(s.stage);
@@ -416,6 +491,12 @@ function derive(prior) {
         s.maxRound = s.round + 2;
         s.humanApproved = false;
         s.conflicts += 1;
+        break;
+      case "gate.failed":
+        s.stage = "build";
+        s.maxRound = s.round + 2;
+        s.gateFailures += 1;
+        s.approverDecision = null;
         break;
       case "job.merged":
         s.stage = "merged";
@@ -494,6 +575,16 @@ function checkTransition(prior, next, opts = {}) {
         return bad();
       if (s.conflicts >= CONFLICT_LIMIT) {
         fail(`merge.conflicted refused: this job has already conflicted ${s.conflicts} times (the limit is ${CONFLICT_LIMIT}); log merge.failed instead`);
+      }
+      return;
+    case "gate.failed":
+      if (stage !== "approve")
+        return bad();
+      if (s.approverDecision !== "REWORK") {
+        fail(`gate.failed needs the approver's decision REWORK in approve (got ${s.approverDecision ?? "none"})`);
+      }
+      if (s.gateFailures >= GATE_FAILURE_LIMIT) {
+        fail(`gate.failed refused: this job has already failed the gate ${s.gateFailures} times (the limit is ${GATE_FAILURE_LIMIT}); log job.escalated instead`);
       }
       return;
     case "job.merged":
@@ -1473,7 +1564,7 @@ function apply(s, e, ctx) {
       if (e.role === "reviewer" && key !== null && (verdict === "PASS" || verdict === "CHANGES")) {
         if (round === s.round && Object.hasOwn(s.reviews, key))
           s.reviews[key] = verdict;
-      } else if (e.role === "approver" && (verdict === "APPROVE" || verdict === "ESCALATE")) {
+      } else if (e.role === "approver" && (verdict === "APPROVE" || verdict === "ESCALATE" || verdict === "REWORK")) {
         s.decision = verdict;
       }
       return;
@@ -1497,6 +1588,13 @@ function apply(s, e, ctx) {
       return;
     case "merge.conflicted":
       s.conflicts += 1;
+      s.maxRound = s.round + 2;
+      s.note = e.reason;
+      s.decision = null;
+      enterStage(s, "build", e.ts);
+      return;
+    case "gate.failed":
+      s.gateFailures += 1;
       s.maxRound = s.round + 2;
       s.note = e.reason;
       s.decision = null;
@@ -1549,6 +1647,7 @@ function project2(events) {
     history: [],
     reworks: 0,
     conflicts: 0,
+    gateFailures: 0,
     decision: null,
     note: "",
     stoppedBy: null,
@@ -1650,7 +1749,7 @@ async function readVerdict(path, allowed) {
   return hit.replace(/^VERDICT: /, "");
 }
 var REVIEW_VERDICTS = ["PASS", "CHANGES"];
-var DECISION_VERDICTS = ["APPROVE", "ESCALATE"];
+var DECISION_VERDICTS = ["APPROVE", "ESCALATE", "REWORK"];
 async function withVerdict(root, id, input) {
   if (input.type !== "agent.finished")
     return input;
@@ -2203,14 +2302,75 @@ function parseManifest(raw) {
   }
   return { schema: SCHEMA2, version: raw.version, files };
 }
+// packages/contract/src/gateslots.ts
+import { readFile as readFile3 } from "fs/promises";
+import { homedir } from "os";
+import { join as join3 } from "path";
+var DEFAULT_GATE_SLOTS = 2;
+var isRecord5 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var isNotFound2 = (e) => typeof e === "object" && e !== null && ("code" in e) && e.code === "ENOENT";
+var home = (andonHome) => andonHome !== undefined && andonHome !== "" ? andonHome : join3(homedir(), ".andon");
+function gateConfigPath(andonHome) {
+  return join3(home(andonHome), "gate.json");
+}
+function gateSlotsDir(andonHome) {
+  return join3(home(andonHome), "gate-slots");
+}
+function parseGateConfig(raw) {
+  if (!isRecord5(raw))
+    throw new Error("gate.json: must be a JSON object");
+  const extra = Object.keys(raw).filter((k) => k !== "slots");
+  if (extra.length)
+    throw new Error(`gate.json: unknown key ${extra.map((k) => `'${k}'`).join(", ")}`);
+  const slots = raw.slots;
+  if (typeof slots !== "number" || !Number.isSafeInteger(slots) || slots < 1)
+    throw new Error("gate.json: slots must be a positive integer");
+  return { slots };
+}
+async function readGateConfig(path) {
+  let text;
+  try {
+    text = await readFile3(path, "utf8");
+  } catch (e) {
+    if (isNotFound2(e))
+      return { slots: DEFAULT_GATE_SLOTS, isDefault: true };
+    const code = typeof e === "object" && e !== null && "code" in e && typeof e.code === "string" ? e.code : String(e);
+    throw new Error(`gate.json: cannot read (${code})`);
+  }
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new Error("gate.json: not valid JSON");
+  }
+  return { slots: parseGateConfig(raw).slots, isDefault: false };
+}
+function parseGateHolder(text) {
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isRecord5(raw))
+    return null;
+  const { project, worktree, pid, started } = raw;
+  if (typeof project !== "string" || typeof worktree !== "string" || typeof started !== "string")
+    return null;
+  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid < 1)
+    return null;
+  return { project, worktree, pid, started };
+}
+var gateHolderText = (h) => `${JSON.stringify(h)}
+`;
 // packages/cli/src/abandon.ts
 import { stat as stat3 } from "fs/promises";
-import { dirname as dirname3, join as join4, relative as relative2, resolve as resolve2 } from "path";
+import { dirname as dirname3, join as join5, relative as relative2, resolve as resolve2 } from "path";
 
 // packages/cli/src/paths.ts
 import { realpath } from "fs/promises";
-import { basename, dirname as dirname2, isAbsolute, join as join3, posix, relative, resolve, sep } from "path";
-var isNotFound2 = (e) => typeof e === "object" && e !== null && ("code" in e) && e.code === "ENOENT";
+import { basename, dirname as dirname2, isAbsolute, join as join4, posix, relative, resolve, sep } from "path";
+var isNotFound3 = (e) => typeof e === "object" && e !== null && ("code" in e) && e.code === "ENOENT";
 function assertInside(repoReal, p) {
   const back = relative(repoReal, p);
   if (back === "" || back === ".." || back.startsWith(`..${sep}`) || isAbsolute(back)) {
@@ -2230,18 +2390,18 @@ async function locate(repo, rel) {
     try {
       dirReal = await realpath(dir);
     } catch (e) {
-      if (!isNotFound2(e) || dirname2(dir) === dir)
+      if (!isNotFound3(e) || dirname2(dir) === dir)
         throw e;
       rest.unshift(basename(dir));
       dir = dirname2(dir);
     }
   }
-  const at = join3(dirReal, ...rest);
+  const at = join4(dirReal, ...rest);
   assertInside(repoReal, at);
   try {
     assertInside(repoReal, await realpath(at));
   } catch (e) {
-    if (!isNotFound2(e))
+    if (!isNotFound3(e))
       throw e;
   }
   return at;
@@ -2329,7 +2489,7 @@ var isDir = async (path) => {
   try {
     return (await stat3(path)).isDirectory();
   } catch (e) {
-    if (isNotFound2(e))
+    if (isNotFound3(e))
       return false;
     throw e;
   }
@@ -2341,9 +2501,9 @@ async function abandonJob(root, args) {
   const snap = await appendEvent(root, args.id, input, undefined, args.usage === undefined ? { force: args.force } : { force: args.force, usage: args.usage });
   const repo = dirname3(resolve2(root));
   const branch = `factory/${args.id}`;
-  const worktree = relative2(repo, join4(resolve2(root), ".worktrees", args.id));
+  const worktree = relative2(repo, join5(resolve2(root), ".worktrees", args.id));
   const left = [];
-  if (await isDir(join4(repo, worktree))) {
+  if (await isDir(join5(repo, worktree))) {
     const why = await removeWorktree(repo, worktree);
     if (why !== null)
       left.push(`worktree ${worktree} (${why})`);
@@ -2363,24 +2523,24 @@ async function abandonJob(root, args) {
 }
 
 // packages/cli/src/backlog.ts
-import { lstat as lstat2, readFile as readFile3, readdir as readdir3, realpath as realpath2 } from "fs/promises";
-import { join as join5, sep as sep2 } from "path";
+import { lstat as lstat2, readFile as readFile4, readdir as readdir3, realpath as realpath2 } from "fs/promises";
+import { join as join6, sep as sep2 } from "path";
 async function readInside(root, rel) {
-  const path = join5(root, rel);
+  const path = join6(root, rel);
   try {
     if (!(await lstat2(path)).isFile())
       return null;
     const [base, real] = await Promise.all([realpath2(root), realpath2(path)]);
     if (!real.startsWith(base + sep2))
       return null;
-    return await readFile3(real, "utf8");
+    return await readFile4(real, "utf8");
   } catch {
     return null;
   }
 }
 async function readDocs(root, dir) {
   const out = new Map;
-  const entries = await readdir3(join5(root, dir), { withFileTypes: true }).catch(() => []);
+  const entries = await readdir3(join6(root, dir), { withFileTypes: true }).catch(() => []);
   for (const d of entries) {
     if (!d.isFile() || !d.name.endsWith(".md"))
       continue;
@@ -2420,9 +2580,9 @@ function formatBacklog(b) {
 }
 
 // packages/cli/src/archive.ts
-import { lstat as lstat3, mkdtemp, readFile as readFile4, readdir as readdir4, rm as rm3 } from "fs/promises";
+import { lstat as lstat3, mkdtemp, readFile as readFile5, readdir as readdir4, rm as rm3 } from "fs/promises";
 import { tmpdir } from "os";
-import { join as join6 } from "path";
+import { join as join7 } from "path";
 var ARCHIVE_BRANCH = "factory/archive";
 var ARCHIVE_REF = `refs/heads/${ARCHIVE_BRANCH}`;
 var WHAT = "archive";
@@ -2472,7 +2632,7 @@ async function isDir2(path) {
   try {
     return (await lstat3(path)).isDirectory();
   } catch (e) {
-    if (isNotFound2(e))
+    if (isNotFound3(e))
       return false;
     throw e;
   }
@@ -2482,7 +2642,7 @@ async function exists2(path) {
     await lstat3(path);
     return true;
   } catch (e) {
-    if (isNotFound2(e))
+    if (isNotFound3(e))
       return false;
     throw e;
   }
@@ -2490,7 +2650,7 @@ async function exists2(path) {
 async function legacySnapshot(dir) {
   let raw;
   try {
-    raw = JSON.parse(await readFile4(join6(dir, "job.json"), "utf8"));
+    raw = JSON.parse(await readFile5(join7(dir, "job.json"), "utf8"));
   } catch {
     return null;
   }
@@ -2502,14 +2662,14 @@ async function legacySnapshot(dir) {
 async function readLocalJob(root, id) {
   if (!isJobId(id))
     throw new Error(`job id '${id}' must match ^\\d{3}-[a-z0-9-]+$`);
-  const dir = join6(root, "jobs", id);
+  const dir = join7(root, "jobs", id);
   if (!await isDir2(dir)) {
     if (await exists2(dir))
       throw new Error(`${id}: not a directory (a symlinked job dir is never followed); not archived`);
     throw new Error(`${id}: no such job`);
   }
   const log = await readLog(root, id);
-  if (log.length === 0 && await exists2(join6(dir, "events.jsonl")))
+  if (log.length === 0 && await exists2(join7(dir, "events.jsonl")))
     throw new Error(`${id}: events.jsonl is empty; not archived`);
   if (log.length === 0) {
     const snap = await legacySnapshot(dir);
@@ -2544,13 +2704,13 @@ async function buildTree(repo, dir, top, legacy, env) {
     if (e.isFile())
       files.push(e.name);
     else if (e.isDirectory()) {
-      const sha = await buildTree(repo, join6(dir, e.name), false, legacy, env);
+      const sha = await buildTree(repo, join7(dir, e.name), false, legacy, env);
       if (sha !== null)
         tree.push({ mode: "040000", type: "tree", sha, name: e.name });
     }
   }
   if (files.length > 0) {
-    const shas = (await git2(repo, ["hash-object", "-w", "--no-filters", "--", ...files.map((f) => join6(dir, f))], { env })).out.split(`
+    const shas = (await git2(repo, ["hash-object", "-w", "--no-filters", "--", ...files.map((f) => join7(dir, f))], { env })).out.split(`
 `);
     if (shas.length !== files.length)
       throw new Error(`${WHAT}: git hash-object returned ${shas.length} ids for ${files.length} files`);
@@ -2573,7 +2733,7 @@ function alternate(path) {
 }
 async function scratchTree(repo, job) {
   const objects = (await git2(repo, ["rev-parse", "--path-format=absolute", "--git-path", "objects"])).out;
-  const scratch = await mkdtemp(join6(tmpdir(), "factory-archive-"));
+  const scratch = await mkdtemp(join7(tmpdir(), "factory-archive-"));
   try {
     return await buildTree(repo, job.dir, true, job.legacy, { GIT_OBJECT_DIRECTORY: scratch, GIT_ALTERNATE_OBJECT_DIRECTORIES: alternate(objects) });
   } finally {
@@ -2669,9 +2829,9 @@ async function archiveJob(repo, job, force) {
 }
 async function localJobIds(root) {
   try {
-    return (await readdir4(join6(root, "jobs"), { withFileTypes: true })).filter((d) => d.isDirectory() && isJobId(d.name)).map((d) => d.name).sort();
+    return (await readdir4(join7(root, "jobs"), { withFileTypes: true })).filter((d) => d.isDirectory() && isJobId(d.name)).map((d) => d.name).sort();
   } catch (e) {
-    if (isNotFound2(e))
+    if (isNotFound3(e))
       return [];
     throw e;
   }
@@ -2679,7 +2839,7 @@ async function localJobIds(root) {
 var EPICS_DIR = "epics";
 async function readLocalEpic(root, slug) {
   checkEpicSlug(slug);
-  const dir = join6(root, "jobs", "epics", slug);
+  const dir = join7(root, "jobs", "epics", slug);
   if (!await isDir2(dir)) {
     if (await exists2(dir))
       throw new Error(`epic ${slug}: not a directory (a symlinked epic dir is never followed); not archived`);
@@ -2708,8 +2868,8 @@ async function readLocalEpic(root, slug) {
     landedSha,
     endedAt,
     files: [
-      { name: "events.jsonl", path: join6(dir, "events.jsonl") },
-      { name: "plan.md", path: join6(root, "epics", `${slug}.md`) }
+      { name: "events.jsonl", path: join7(dir, "events.jsonl") },
+      { name: "plan.md", path: join7(root, "epics", `${slug}.md`) }
     ]
   };
 }
@@ -2720,7 +2880,7 @@ async function checkEpicFiles(epic) {
     try {
       st = await lstat3(f.path);
     } catch (e) {
-      if (!isNotFound2(e))
+      if (!isNotFound3(e))
         throw e;
       if (f.name === "plan.md")
         throw new Error(`epic ${epic.slug}: plan factory/epics/${epic.slug}.md is missing; not archived`);
@@ -2739,7 +2899,7 @@ async function filesTree(repo, files, env) {
 }
 async function scratchEpicTree(repo, epic) {
   const objects = (await git2(repo, ["rev-parse", "--path-format=absolute", "--git-path", "objects"])).out;
-  const scratch = await mkdtemp(join6(tmpdir(), "factory-archive-"));
+  const scratch = await mkdtemp(join7(tmpdir(), "factory-archive-"));
   try {
     return await filesTree(repo, epic.files, { GIT_OBJECT_DIRECTORY: scratch, GIT_ALTERNATE_OBJECT_DIRECTORIES: alternate(objects) });
   } finally {
@@ -2840,49 +3000,67 @@ async function archiveEpic(repo, epic, force) {
 
 // packages/cli/src/doctor.ts
 import { createHash } from "crypto";
-import { readFile as readFile5, readdir as readdir5 } from "fs/promises";
-import { dirname as dirname4, join as join7, resolve as resolve3 } from "path";
+import { readFile as readFile6, readdir as readdir5 } from "fs/promises";
+import { dirname as dirname4, join as join8, resolve as resolve3 } from "path";
 var firstLine = (e) => (e instanceof Error ? e.message : String(e)).split(`
 `)[0] ?? "";
 var ok = (what) => ({ ok: true, line: `ok    ${what}` });
 var bad = (what, why) => ({ ok: false, line: `FAIL  ${what}: ${why}` });
 async function readText2(path) {
   try {
-    return await readFile5(path, "utf8");
+    return await readFile6(path, "utf8");
   } catch (e) {
-    if (isNotFound2(e))
+    if (isNotFound3(e))
       return null;
     throw e;
   }
 }
 async function checkConfig(root) {
+  const fail = (why) => ({ finding: bad("config.json", why), config: null });
   let text;
   try {
-    text = await readText2(join7(root, "config.json"));
+    text = await readText2(join8(root, "config.json"));
   } catch (e) {
-    return bad("config.json", firstLine(e));
+    return fail(firstLine(e));
   }
   if (text === null)
-    return bad("config.json", "missing");
+    return fail("missing");
   let raw;
   try {
     raw = JSON.parse(text);
   } catch {
-    return bad("config.json", "not valid JSON");
+    return fail("not valid JSON");
   }
   try {
-    parseConfig(raw);
+    return { finding: ok("config.json"), config: parseConfig(raw) };
   } catch (e) {
-    return bad("config.json", firstLine(e));
+    return fail(firstLine(e));
   }
-  return ok("config.json");
+}
+async function checkOverlayNotes(root, config) {
+  if (config === null)
+    return [];
+  let data;
+  try {
+    data = await safeRead(dirname4(resolve3(root)), "factory/UPGRADING.md");
+  } catch {
+    return [];
+  }
+  if (data === null)
+    return [];
+  const since = config.overlayReviewed ?? null;
+  const n = upgradingNotes(parseUpgrading(data.toString("utf8")), since).length;
+  if (n === 0)
+    return [];
+  const what = since === null ? "overlay notes unreviewed (no overlayReviewed in config.json)" : `overlay notes since v${since}`;
+  return [{ ok: true, line: `note  ${what}: ${n}; run /factory customize` }];
 }
 async function safeRead(repo, rel) {
   const at = await locate(repo, rel);
   try {
-    return await readFile5(at);
+    return await readFile6(at);
   } catch (e) {
-    if (isNotFound2(e))
+    if (isNotFound3(e))
       return null;
     throw e;
   }
@@ -2890,7 +3068,7 @@ async function safeRead(repo, rel) {
 async function checkManaged(root) {
   let text;
   try {
-    text = await readText2(join7(root, "managed.json"));
+    text = await readText2(join8(root, "managed.json"));
   } catch (e) {
     return [bad("managed.json", firstLine(e))];
   }
@@ -2922,9 +3100,9 @@ async function checkManaged(root) {
 async function checkJobNumbers(root) {
   let names;
   try {
-    names = (await readdir5(join7(root, "jobs"), { withFileTypes: true })).filter((d) => d.isDirectory() && isJobId(d.name)).map((d) => d.name);
+    names = (await readdir5(join8(root, "jobs"), { withFileTypes: true })).filter((d) => d.isDirectory() && isJobId(d.name)).map((d) => d.name);
   } catch (e) {
-    if (isNotFound2(e))
+    if (isNotFound3(e))
       return [];
     return [bad("jobs/", firstLine(e))];
   }
@@ -2938,9 +3116,9 @@ async function checkJobNumbers(root) {
 async function checkPlans(root) {
   let entries;
   try {
-    entries = (await readdir5(join7(root, "epics"), { withFileTypes: true })).filter((d) => d.name.endsWith(".md")).sort((a, b) => a.name < b.name ? -1 : 1);
+    entries = (await readdir5(join8(root, "epics"), { withFileTypes: true })).filter((d) => d.name.endsWith(".md")).sort((a, b) => a.name < b.name ? -1 : 1);
   } catch (e) {
-    if (isNotFound2(e))
+    if (isNotFound3(e))
       return [];
     return [bad("factory/epics/", firstLine(e))];
   }
@@ -2954,7 +3132,7 @@ async function checkPlans(root) {
     const slug = e.name.slice(0, -".md".length);
     let plan;
     try {
-      plan = parsePlan(await readFile5(join7(root, "epics", e.name), "utf8"));
+      plan = parsePlan(await readFile6(join8(root, "epics", e.name), "utf8"));
     } catch (err) {
       out.push(bad(rel, firstLine(err)));
       continue;
@@ -2988,25 +3166,285 @@ async function checkPlans(root) {
   }
   return out;
 }
-async function doctor(root) {
-  return [await checkConfig(root), ...await checkManaged(root), ...await checkJobNumbers(root), ...await checkPlans(root)];
+async function checkGateSlots(andonHome) {
+  try {
+    const { slots, isDefault } = await readGateConfig(gateConfigPath(andonHome));
+    return ok(`gate slots: ${slots}${isDefault ? " (default)" : ""}`);
+  } catch (e) {
+    return bad("gate.json", firstLine(e).replace(/^gate\.json: /, ""));
+  }
+}
+async function doctor(root, opts = {}) {
+  const { finding, config } = await checkConfig(root);
+  return [
+    finding,
+    await checkGateSlots(opts.andonHome),
+    ...await checkManaged(root),
+    ...await checkOverlayNotes(root, config),
+    ...await checkJobNumbers(root),
+    ...await checkPlans(root)
+  ];
+}
+
+// packages/cli/src/gate.ts
+import { spawn } from "child_process";
+import { link, mkdir as mkdir4, readFile as readFile7, rm as rm4, stat as stat4, unlink, writeFile as writeFile3 } from "fs/promises";
+import { cpus, loadavg } from "os";
+import { dirname as dirname5, join as join9, resolve as resolve4 } from "path";
+var POLL_MS = 250;
+var STOP_GRACE_MS = 2000;
+var RECLAIM_LOCK_STALE_MS = 1e4;
+var PARTIAL_STALE_MS = 1e4;
+var STOP_CODE = { SIGINT: 130, SIGTERM: 143 };
+var sleep3 = (ms) => new Promise((r) => setTimeout(r, ms));
+var errCode = (e) => typeof e === "object" && e !== null && ("code" in e) && typeof e.code === "string" ? e.code : undefined;
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return errCode(e) === "EPERM";
+  }
+}
+function duration2(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s`;
+}
+var loadLine = (when) => `gate: load ${(loadavg()[0] ?? 0).toFixed(2)} on ${cpus().length} cores (${when})`;
+async function readGate(root) {
+  const path = join9(root, "config.json");
+  let text;
+  try {
+    text = await readFile7(path, "utf8");
+  } catch (e) {
+    throw new Error(isNotFound3(e) ? `config.json: missing at ${path}` : `config.json: cannot read (${errCode(e) ?? String(e)})`);
+  }
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new Error("config.json: not valid JSON");
+  }
+  return parseConfig(raw).gate ?? null;
+}
+async function readSlot(path) {
+  let text;
+  try {
+    text = await readFile7(path, "utf8");
+  } catch (e) {
+    if (isNotFound3(e))
+      return { kind: "free" };
+    throw e;
+  }
+  const holder = parseGateHolder(text);
+  if (holder !== null)
+    return { kind: "held", holder };
+  try {
+    return { kind: "partial", ageMs: Date.now() - (await stat4(path)).mtimeMs };
+  } catch (e) {
+    if (isNotFound3(e))
+      return { kind: "free" };
+    throw e;
+  }
+}
+var isStale = (s) => s.kind === "held" ? !pidAlive(s.holder.pid) : s.kind === "partial" && s.ageMs > PARTIAL_STALE_MS;
+async function tryTake(path, holder) {
+  const tmp = join9(dirname5(path), `.${holder.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`);
+  await writeFile3(tmp, gateHolderText(holder), { flag: "wx" });
+  try {
+    await link(tmp, path);
+    return true;
+  } catch (e) {
+    if (errCode(e) === "EEXIST")
+      return false;
+    throw e;
+  } finally {
+    await rm4(tmp, { force: true });
+  }
+}
+async function reclaim(path) {
+  const lock = `${path}.reclaim`;
+  try {
+    await mkdir4(lock);
+  } catch (e) {
+    if (errCode(e) !== "EEXIST")
+      throw e;
+    try {
+      if (Date.now() - (await stat4(lock)).mtimeMs > RECLAIM_LOCK_STALE_MS)
+        await rm4(lock, { recursive: true, force: true });
+    } catch (s) {
+      if (!isNotFound3(s))
+        throw s;
+    }
+    return;
+  }
+  try {
+    if (isStale(await readSlot(path)))
+      await rm4(path, { force: true });
+  } finally {
+    await rm4(lock, { recursive: true, force: true });
+  }
+}
+async function release2(path, holder) {
+  const now = await readSlot(path);
+  if (now.kind === "held" && now.holder.pid === holder.pid && now.holder.started === holder.started) {
+    try {
+      await unlink(path);
+    } catch (e) {
+      if (!isNotFound3(e))
+        throw e;
+    }
+  }
+}
+var holderText = (n, s) => s.kind === "held" ? `slot ${n}: ${s.holder.project} (worktree ${s.holder.worktree}, pid ${s.holder.pid})` : `slot ${n}: (holder being written)`;
+var groupAlive = (pgid) => pidAlive(-pgid);
+function signalGroup(pgid, sig) {
+  try {
+    process.kill(-pgid, sig);
+  } catch (e) {
+    if (errCode(e) !== "ESRCH")
+      throw e;
+  }
+}
+async function stopGroup(pgid) {
+  if (!groupAlive(pgid))
+    return;
+  signalGroup(pgid, "SIGTERM");
+  const until = Date.now() + STOP_GRACE_MS;
+  while (groupAlive(pgid) && Date.now() < until)
+    await sleep3(25);
+  if (groupAlive(pgid))
+    signalGroup(pgid, "SIGKILL");
+}
+function listen() {
+  let got = null;
+  let resolveNext = () => {};
+  const next = new Promise((r) => {
+    resolveNext = r;
+  });
+  const onInt = () => {
+    got ??= "SIGINT";
+    resolveNext(got);
+  };
+  const onTerm = () => {
+    got ??= "SIGTERM";
+    resolveNext(got);
+  };
+  process.on("SIGINT", onInt);
+  process.on("SIGTERM", onTerm);
+  return {
+    stopped: () => got,
+    next,
+    dispose: () => {
+      process.off("SIGINT", onInt);
+      process.off("SIGTERM", onTerm);
+    }
+  };
+}
+async function runCommand(cmd, cwd, stopper) {
+  const child = spawn("sh", ["-c", cmd], { cwd, detached: true, stdio: ["ignore", "inherit", "inherit"] });
+  const exited = new Promise((r, reject) => {
+    child.once("error", reject);
+    child.once("exit", (code, signal) => r({ kind: "exit", code, signal }));
+  });
+  const outcome = await Promise.race([exited, stopper.next.then((stop) => ({ kind: "stopped", stop }))]);
+  if (child.pid !== undefined)
+    await stopGroup(child.pid);
+  return outcome;
+}
+async function runGate(io) {
+  const gate = await readGate(io.root);
+  if (gate === null) {
+    io.stdout("gate: none configured");
+    return 0;
+  }
+  const { slots } = await readGateConfig(gateConfigPath(io.andonHome));
+  const dir = gateSlotsDir(io.andonHome);
+  const stopper = listen();
+  try {
+    await mkdir4(dir, { recursive: true });
+    const holder = { project: dirname5(resolve4(io.root)), worktree: resolve4(io.cwd), pid: process.pid, started: new Date().toISOString() };
+    const waitStart = Date.now();
+    let taken = null;
+    let shown = null;
+    while (taken === null) {
+      const stop = stopper.stopped();
+      if (stop !== null) {
+        io.stdout(`gate: stopped by ${stop} while waiting for a slot`);
+        return STOP_CODE[stop];
+      }
+      const held = [];
+      for (let n = 1;n <= slots && taken === null; n++) {
+        const path = join9(dir, `${n}.json`);
+        let state = await readSlot(path);
+        if (isStale(state)) {
+          await reclaim(path);
+          state = await readSlot(path);
+        }
+        if (state.kind === "free") {
+          if (await tryTake(path, { ...holder, started: new Date().toISOString() }))
+            taken = { n, path };
+          else
+            held.push(`slot ${n}: (just taken)`);
+        } else
+          held.push(holderText(n, state));
+      }
+      if (taken !== null)
+        break;
+      const line = `gate: waiting for a slot (${held.length} of ${slots} held): ${held.join("; ")}`;
+      const key = held.join(`
+`);
+      if (key !== shown) {
+        io.stdout(line);
+        shown = key;
+      }
+      await Promise.race([sleep3(POLL_MS), stopper.next]);
+    }
+    const mine = parseGateHolder(await readFile7(taken.path, "utf8")) ?? holder;
+    let result = null;
+    try {
+      io.stdout(`gate: took slot ${taken.n} of ${slots} after ${duration2(Date.now() - waitStart)}`);
+      io.stdout(loadLine("start"));
+      const runStart = Date.now();
+      for (const cmd of gate) {
+        io.stdout(`gate: running: ${cmd}`);
+        const ran = await runCommand(cmd, io.cwd, stopper);
+        if (ran.kind === "stopped") {
+          result = { code: STOP_CODE[ran.stop], line: `gate: stopped by ${ran.stop} during: ${cmd}` };
+          break;
+        }
+        if (ran.code !== 0) {
+          result = { code: 1, line: `gate: failed: ${cmd} exited ${ran.code === null ? `on ${ran.signal ?? "a signal"}` : ran.code}` };
+          break;
+        }
+      }
+      result ??= { code: 0, line: `gate: green (${gate.length} command${gate.length === 1 ? "" : "s"} in ${duration2(Date.now() - runStart)})` };
+    } finally {
+      await release2(taken.path, mine);
+      io.stdout(loadLine("end"));
+    }
+    io.stdout(result.line);
+    return result.code;
+  } finally {
+    stopper.dispose();
+  }
 }
 
 // packages/cli/src/epic.ts
 import { lstat as lstat4 } from "fs/promises";
-import { dirname as dirname6, join as join9, relative as relative3, resolve as resolve5 } from "path";
+import { dirname as dirname7, join as join11, relative as relative3, resolve as resolve6 } from "path";
 
 // packages/cli/src/usage-claude.ts
-import { readFile as readFile6, readdir as readdir6, stat as stat4 } from "fs/promises";
-import { homedir } from "os";
-import { basename as basename2, dirname as dirname5, join as join8, resolve as resolve4 } from "path";
+import { readFile as readFile8, readdir as readdir6, stat as stat5 } from "fs/promises";
+import { homedir as homedir2 } from "os";
+import { basename as basename2, dirname as dirname6, join as join10, resolve as resolve5 } from "path";
 function transcriptRoot(env = process.env) {
   const config = env.CLAUDE_CONFIG_DIR;
-  const base = config !== undefined && config !== "" ? config : join8(env.HOME !== undefined && env.HOME !== "" ? env.HOME : homedir(), ".claude");
-  return join8(base, "projects");
+  const base = config !== undefined && config !== "" ? config : join10(env.HOME !== undefined && env.HOME !== "" ? env.HOME : homedir2(), ".claude");
+  return join10(base, "projects");
 }
-var projectFolder = (dir) => resolve4(dir).replace(/[^A-Za-z0-9]/g, "-");
-var isRecord5 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var projectFolder = (dir) => resolve5(dir).replace(/[^A-Za-z0-9]/g, "-");
+var isRecord6 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 var count = (v) => typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
 
 class Tally {
@@ -3031,7 +3469,7 @@ class Tally {
       } catch {
         continue;
       }
-      if (!isRecord5(raw) || typeof raw.timestamp !== "string")
+      if (!isRecord6(raw) || typeof raw.timestamp !== "string")
         continue;
       const at = Date.parse(raw.timestamp);
       if (Number.isNaN(at))
@@ -3040,7 +3478,7 @@ class Tally {
       if (at < from || at > to)
         continue;
       const message = raw.message;
-      if (!isRecord5(message) || typeof message.id !== "string" || !isRecord5(message.usage))
+      if (!isRecord6(message) || typeof message.id !== "string" || !isRecord6(message.usage))
         continue;
       const u = message.usage;
       const seen = this.messages.get(message.id);
@@ -3085,9 +3523,9 @@ class Tally {
 }
 async function isFile(path) {
   try {
-    return (await stat4(path)).isFile();
+    return (await stat5(path)).isFile();
   } catch (e) {
-    if (isNotFound2(e))
+    if (isNotFound3(e))
       return false;
     throw e;
   }
@@ -3096,7 +3534,7 @@ async function dirsIn(path) {
   try {
     return (await readdir6(path, { withFileTypes: true })).filter((d) => d.isDirectory()).map((d) => d.name).sort();
   } catch (e) {
-    if (isNotFound2(e))
+    if (isNotFound3(e))
       return [];
     throw e;
   }
@@ -3108,8 +3546,8 @@ async function findAgentTranscript(root, repo, agentId) {
   const all = await dirsIn(root);
   const order = [...all.filter((p) => p === preferred), ...all.filter((p) => p !== preferred)];
   for (const project of order) {
-    for (const session of await dirsIn(join8(root, project))) {
-      const path = join8(root, project, session, "subagents", `agent-${agentId}.jsonl`);
+    for (const session of await dirsIn(join10(root, project))) {
+      const path = join10(root, project, session, "subagents", `agent-${agentId}.jsonl`);
       if (await isFile(path))
         return path;
     }
@@ -3117,14 +3555,14 @@ async function findAgentTranscript(root, repo, agentId) {
   return null;
 }
 var sessionTranscript = (agentTranscript) => {
-  const sessionDir = dirname5(dirname5(agentTranscript));
-  return join8(dirname5(sessionDir), `${basename2(sessionDir)}.jsonl`);
+  const sessionDir = dirname6(dirname6(agentTranscript));
+  return join10(dirname6(sessionDir), `${basename2(sessionDir)}.jsonl`);
 };
 async function readText3(path) {
   try {
-    return await readFile6(path, "utf8");
+    return await readFile8(path, "utf8");
   } catch (e) {
-    if (isNotFound2(e))
+    if (isNotFound3(e))
       return null;
     throw e;
   }
@@ -3187,14 +3625,14 @@ var EPIC_USAGE = {
   epicShow: "usage: epic show <slug>",
   epicAbandon: 'usage: epic abandon <slug> "<reason>" [--force] [--delete-branch]'
 };
-var usageReader = (io) => claudeUsageReader({ repo: dirname6(resolve5(io.root)), env: io.env ?? process.env });
+var usageReader = (io) => claudeUsageReader({ repo: dirname7(resolve6(io.root)), env: io.env ?? process.env });
 var WORKING2 = ["claimed", "spec", "build", "review", "approve"];
 async function pathExists(path) {
   try {
     await lstat4(path);
     return true;
   } catch (e) {
-    if (isNotFound2(e))
+    if (isNotFound3(e))
       return false;
     throw e;
   }
@@ -3203,7 +3641,7 @@ async function sameCommit(repo, a, b) {
   const [x, y] = await Promise.all([a, b].map((r) => runGit(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${r}^{commit}`], { what: "epic start" })));
   return x !== undefined && y !== undefined && x.code === 0 && y.code === 0 && x.out === y.out;
 }
-var worktreeOf = (repo, root, slug) => relative3(repo, join9(resolve5(root), ".worktrees", `epic-${slug}`));
+var worktreeOf = (repo, root, slug) => relative3(repo, join11(resolve6(root), ".worktrees", `epic-${slug}`));
 async function runEpic(rest, io, config) {
   const [sub, ...args] = rest;
   switch (sub) {
@@ -3230,7 +3668,7 @@ async function start(args, io, config) {
   const problem = await epicPlanProblem(io.root, slug);
   if (problem !== null)
     throw new Error(`epic start ${slug}: ${problem}`);
-  const repo = dirname6(resolve5(io.root));
+  const repo = dirname7(resolve6(io.root));
   const target = await resolveTarget(repo, mergeTarget(config));
   const input = parseEpicEventInput("epic.started", fields, { slug, target });
   const branch = epicBranch(slug);
@@ -3238,11 +3676,11 @@ async function start(args, io, config) {
   const setup = async () => {
     if (await branchExists(repo, branch))
       throw new Error(`epic start ${slug}: branch ${branch} already exists`);
-    if (await pathExists(join9(repo, worktree)))
+    if (await pathExists(join11(repo, worktree)))
       throw new Error(`epic start ${slug}: ${worktree} already exists`);
     const cleanup = async (deleteIt) => {
       const left = [];
-      if (await isDir(join9(repo, worktree))) {
+      if (await isDir(join11(repo, worktree))) {
         const w = await removeWorktree(repo, worktree);
         if (w !== null)
           left.push(`worktree ${worktree} (${w})`);
@@ -3376,11 +3814,11 @@ async function abandon(args, io) {
 `)[0] ?? ""})`);
     }
   }
-  const repo = dirname6(resolve5(io.root));
+  const repo = dirname7(resolve6(io.root));
   const worktree = worktreeOf(repo, io.root, a.slug);
   const branch = epicBranch(a.slug);
   let worktreeLeft = false;
-  if (await isDir(join9(repo, worktree))) {
+  if (await isDir(join11(repo, worktree))) {
     const why = await removeWorktree(repo, worktree);
     if (why !== null) {
       worktreeLeft = true;
@@ -3403,8 +3841,8 @@ async function abandon(args, io) {
 }
 
 // packages/cli/src/prune.ts
-import { lstat as lstat5, mkdir as mkdir4, rm as rm4 } from "fs/promises";
-import { dirname as dirname7, join as join10, resolve as resolve6 } from "path";
+import { lstat as lstat5, mkdir as mkdir5, rm as rm5 } from "fs/promises";
+import { dirname as dirname8, join as join12, resolve as resolve7 } from "path";
 var LOCK = ".events.lock";
 var IN_FLIGHT = `an event is in flight (${LOCK})`;
 var isSystemError = (e) => typeof e === "object" && e !== null && ("code" in e);
@@ -3415,7 +3853,7 @@ async function exists3(path) {
     await lstat5(path);
     return true;
   } catch (e) {
-    if (isNotFound2(e))
+    if (isNotFound3(e))
       return false;
     throw e;
   }
@@ -3425,7 +3863,7 @@ function epicFacts(io, repo) {
   const read = async (slug) => {
     if (!isEpicSlug(slug))
       return null;
-    if (await exists3(join10(io.root, "jobs", "epics", slug))) {
+    if (await exists3(join12(io.root, "jobs", "epics", slug))) {
       try {
         const epic = await readLocalEpic(io.root, slug);
         return { state: epic.state, endedAt: epic.endedAt };
@@ -3451,7 +3889,7 @@ function epicFacts(io, repo) {
   };
 }
 async function check(io, id, trees, hours, now, facts) {
-  if (await exists3(join10(io.root, "jobs", id, LOCK)))
+  if (await exists3(join12(io.root, "jobs", id, LOCK)))
     return { kind: "keep", reason: IN_FLIGHT };
   let job;
   try {
@@ -3480,9 +3918,9 @@ async function check(io, id, trees, hours, now, facts) {
   return { kind: "candidate", job, tree };
 }
 async function compareAndRemove(dir, same) {
-  const lock = join10(dir, LOCK);
+  const lock = join12(dir, LOCK);
   try {
-    await mkdir4(lock);
+    await mkdir5(lock);
   } catch (e) {
     if (typeof e === "object" && e !== null && "code" in e && e.code === "EEXIST")
       return { kind: "keep", reason: IN_FLIGHT };
@@ -3492,18 +3930,18 @@ async function compareAndRemove(dir, same) {
   try {
     equal = await same();
   } catch (e) {
-    await rm4(lock, { recursive: true, force: true });
+    await rm5(lock, { recursive: true, force: true });
     throw e;
   }
   if (!equal) {
-    await rm4(lock, { recursive: true, force: true });
+    await rm5(lock, { recursive: true, force: true });
     return { kind: "keep", reason: "differs from its archived tree" };
   }
-  await rm4(dir, { recursive: true });
+  await rm5(dir, { recursive: true });
   return { kind: "prune" };
 }
 async function checkEpic(io, slug, trees, hours, now) {
-  if (await exists3(join10(io.root, "jobs", "epics", slug, LOCK)))
+  if (await exists3(join12(io.root, "jobs", "epics", slug, LOCK)))
     return { kind: "keep", reason: IN_FLIGHT };
   let epic;
   try {
@@ -3524,7 +3962,7 @@ async function checkEpic(io, slug, trees, hours, now) {
   return { kind: "candidate", epic, tree };
 }
 async function pruneAll(io, settleAfterHours) {
-  const repo = dirname7(resolve6(io.root));
+  const repo = dirname8(resolve7(io.root));
   const now = (io.now ?? (() => new Date))();
   const trees = await archivedTrees(repo);
   const epicTrees = await archivedEpicTrees(repo);
@@ -3572,7 +4010,7 @@ async function pruneAll(io, settleAfterHours) {
 }
 
 // packages/cli/src/core.ts
-var usageReader2 = (io) => claudeUsageReader({ repo: dirname8(resolve7(io.root)), env: io.env ?? process.env });
+var usageReader2 = (io) => claudeUsageReader({ repo: dirname9(resolve8(io.root)), env: io.env ?? process.env });
 var USAGE = {
   claim: "usage: claim <slug> [brief=\u2026] [issue=\u2026] [maxRound=\u2026] [session=t3code:<environmentId>/<threadId>] [epic=<slug> [kind=member|sync|fix]]",
   event: "usage: event <id> <type> [field=value \u2026]",
@@ -3582,16 +4020,23 @@ var USAGE = {
   archive: "usage: archive <id> | --all [--force]",
   prune: "usage: prune",
   backlog: "usage: backlog",
+  gate: "usage: gate",
   ...EPIC_USAGE,
   all: "usage: claim <slug> [k=v \u2026] | event <id> <type> [k=v \u2026] | rebuild <id>|--all | show <id> | backlog"
 };
 async function dispatchCore(argv, io, usage = USAGE.all) {
   const [cmd, ...rest] = argv;
+  const andonHome = (io.env ?? process.env).ANDON_HOME;
   if (cmd === "doctor") {
-    const findings = await doctor(io.root);
+    const findings = await doctor(io.root, { andonHome });
     for (const f of findings)
       io.stdout(f.line);
     return findings.every((f) => f.ok) ? 0 : 1;
+  }
+  if (cmd === "gate") {
+    if (rest.length > 0)
+      throw new Error(USAGE.gate);
+    return runGate({ root: io.root, cwd: io.cwd ?? process.cwd(), andonHome, stdout: io.stdout });
   }
   if (cmd === "backlog") {
     if (rest.length > 0)
@@ -3600,7 +4045,7 @@ async function dispatchCore(argv, io, usage = USAGE.all) {
       io.stdout(line);
     return 0;
   }
-  const config = parseConfig(JSON.parse(await readFile7(join11(io.root, "config.json"), "utf8")));
+  const config = parseConfig(JSON.parse(await readFile9(join13(io.root, "config.json"), "utf8")));
   switch (cmd) {
     case "claim": {
       const [slug, ...kv] = rest;
@@ -3609,7 +4054,7 @@ async function dispatchCore(argv, io, usage = USAGE.all) {
       checkSlug(slug);
       const fields = parseFields(kv);
       checkClaim(slug, { fields, config });
-      const repo = dirname8(resolve7(io.root));
+      const repo = dirname9(resolve8(io.root));
       const epic = typeof fields.epic === "string" ? fields.epic : undefined;
       const target = epic === undefined ? await resolveTarget(repo, mergeTarget(config)) : await epicTarget(io.root, repo, epic);
       io.stdout((await claimJob(io.root, slug, { fields, config, target }, undefined, { archived: () => archivedIds(repo) })).id);
@@ -3705,17 +4150,17 @@ function parseArchive2(rest) {
 async function archiveOne(io, id, force) {
   if (!isJobId(id) && isEpicSlug(id)) {
     const epic = await readLocalEpic(io.root, id);
-    const outcome = await archiveEpic(dirname8(resolve7(io.root)), epic, force);
+    const outcome = await archiveEpic(dirname9(resolve8(io.root)), epic, force);
     io.stdout(outcome.kind === "archived" ? `archived epic ${id} ${outcome.commit.slice(0, 7)}` : `epic ${id}: already archived (unchanged)`);
     return 0;
   }
   const job = await readLocalJob(io.root, id);
-  const outcome = await archiveJob(dirname8(resolve7(io.root)), job, force);
+  const outcome = await archiveJob(dirname9(resolve8(io.root)), job, force);
   io.stdout(outcome.kind === "archived" ? `archived ${id} ${outcome.commit.slice(0, 7)}` : `${id}: already archived (unchanged)`);
   return 0;
 }
 async function archiveAll(io, force) {
-  const repo = dirname8(resolve7(io.root));
+  const repo = dirname9(resolve8(io.root));
   let archived = 0;
   let unchanged = 0;
   let skipped = 0;

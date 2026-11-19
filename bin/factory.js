@@ -2,7 +2,68 @@
 // @bun
 
 // packages/cli/src/release-main.ts
-import { join as join22 } from "path";
+import { join as join25 } from "path";
+
+// packages/contract/src/upgrading.ts
+var RELEASE_VERSION = /^(\d+)\.(\d+)\.(\d+)$/;
+function isReleaseVersion(v) {
+  return RELEASE_VERSION.test(v);
+}
+function compareVersions(a, b) {
+  const pa = RELEASE_VERSION.exec(a);
+  const pb = RELEASE_VERSION.exec(b);
+  if (pa === null)
+    throw new Error(`not a release version (X.Y.Z): ${JSON.stringify(a)}`);
+  if (pb === null)
+    throw new Error(`not a release version (X.Y.Z): ${JSON.stringify(b)}`);
+  for (const i of [1, 2, 3]) {
+    const d = Number(pa[i]) - Number(pb[i]);
+    if (d !== 0)
+      return d;
+  }
+  return 0;
+}
+var UNRELEASED = /^## Unreleased[ \t]*$/;
+var RELEASED = /^## v(\d+\.\d+\.\d+) \(\d{4}-\d{2}-\d{2}\)[ \t]*$/;
+function parseUpgrading(text) {
+  const out = [];
+  let current = null;
+  const close = () => {
+    if (current === null)
+      return;
+    const lines = [...current.lines];
+    while (lines.length > 1 && (lines[lines.length - 1] ?? "").trim() === "")
+      lines.pop();
+    out.push({ version: current.version, text: lines.join(`
+`), empty: lines.slice(1).every((l) => l.trim() === "") });
+    current = null;
+  };
+  for (const line of text.split(`
+`)) {
+    if (line.startsWith("## ")) {
+      close();
+      if (UNRELEASED.test(line))
+        current = { version: null, lines: [line] };
+      else {
+        const m = RELEASED.exec(line);
+        if (m?.[1] !== undefined)
+          current = { version: m[1], lines: [line] };
+      }
+      continue;
+    }
+    current?.lines.push(line);
+  }
+  close();
+  return out;
+}
+function isNewerThan(section, since) {
+  if (since === null || section.version === null)
+    return true;
+  return compareVersions(section.version, since) > 0;
+}
+function upgradingNotes(sections, since, upTo = null) {
+  return sections.filter((s) => !s.empty && isNewerThan(s, since) && (upTo === null || s.version === null || compareVersions(s.version, upTo) <= 0));
+}
 
 // packages/contract/src/contract.ts
 var WORKING_STAGES = ["claimed", "spec", "build", "review", "approve"];
@@ -95,7 +156,7 @@ function noExtraKeys(obj, allowed, what) {
 function parseConfig(raw) {
   if (!isRecord(raw))
     throw new Error("config: must be a JSON object");
-  noExtraKeys(raw, ["schema", "name", "reviewers", "maxRound", "dashboard", "gate", "roles", "merge", "archive", "epic"], "config");
+  noExtraKeys(raw, ["schema", "name", "reviewers", "maxRound", "dashboard", "gate", "roles", "merge", "archive", "epic", "overlayReviewed"], "config");
   if (raw.schema !== SCHEMA)
     throw new Error(`config: schema must be "${SCHEMA}"`);
   const { reviewers, maxRound, dashboard } = raw;
@@ -132,7 +193,14 @@ function parseConfig(raw) {
     config.archive = parseArchive(raw.archive);
   if (raw.epic !== undefined)
     config.epic = parseEpic(raw.epic);
+  if (raw.overlayReviewed !== undefined)
+    config.overlayReviewed = parseOverlayReviewed(raw.overlayReviewed);
   return config;
+}
+function parseOverlayReviewed(v) {
+  if (typeof v !== "string" || !isReleaseVersion(v))
+    throw new Error('config: overlayReviewed must be a release version string X.Y.Z (no "v")');
+  return v;
 }
 function parseEpic(epic) {
   if (!isRecord(epic))
@@ -359,6 +427,9 @@ function parseEventInput(type, fields, ctx) {
     case "merge.conflicted":
       allow("reason");
       return { type, reason: str(fields, "reason") };
+    case "gate.failed":
+      allow("reason");
+      return { type, reason: str(fields, "reason") };
     case "job.merged":
       allow("sha");
       return { type, sha: str(fields, "sha") };
@@ -372,8 +443,9 @@ function parseEventInput(type, fields, ctx) {
   }
 }
 var CONFLICT_LIMIT = 2;
+var GATE_FAILURE_LIMIT = 2;
 function derive(prior) {
-  const s = { stage: null, round: 0, maxRound: 0, reviewers: [], finished: new Set, humanApproved: false, conflicts: 0, stoppedFrom: null };
+  const s = { stage: null, round: 0, maxRound: 0, reviewers: [], finished: new Set, humanApproved: false, conflicts: 0, gateFailures: 0, approverDecision: null, stoppedFrom: null };
   for (const e of prior) {
     switch (e.type) {
       case "job.claimed":
@@ -382,6 +454,7 @@ function derive(prior) {
         break;
       case "stage.entered":
         s.stage = e.stage;
+        s.approverDecision = null;
         break;
       case "round.started":
         s.stage = "review";
@@ -392,6 +465,8 @@ function derive(prior) {
       case "agent.finished":
         if (e.role === "reviewer" && e.key !== undefined && e.verdict !== undefined && e.round === s.round)
           s.finished.add(e.key);
+        if (e.role === "approver" && e.verdict !== undefined)
+          s.approverDecision = e.verdict;
         break;
       case "job.escalated":
         s.stoppedFrom = stoppedAt(s.stage);
@@ -418,6 +493,12 @@ function derive(prior) {
         s.maxRound = s.round + 2;
         s.humanApproved = false;
         s.conflicts += 1;
+        break;
+      case "gate.failed":
+        s.stage = "build";
+        s.maxRound = s.round + 2;
+        s.gateFailures += 1;
+        s.approverDecision = null;
         break;
       case "job.merged":
         s.stage = "merged";
@@ -496,6 +577,16 @@ function checkTransition(prior, next, opts = {}) {
         return bad();
       if (s.conflicts >= CONFLICT_LIMIT) {
         fail(`merge.conflicted refused: this job has already conflicted ${s.conflicts} times (the limit is ${CONFLICT_LIMIT}); log merge.failed instead`);
+      }
+      return;
+    case "gate.failed":
+      if (stage !== "approve")
+        return bad();
+      if (s.approverDecision !== "REWORK") {
+        fail(`gate.failed needs the approver's decision REWORK in approve (got ${s.approverDecision ?? "none"})`);
+      }
+      if (s.gateFailures >= GATE_FAILURE_LIMIT) {
+        fail(`gate.failed refused: this job has already failed the gate ${s.gateFailures} times (the limit is ${GATE_FAILURE_LIMIT}); log job.escalated instead`);
       }
       return;
     case "job.merged":
@@ -1475,7 +1566,7 @@ function apply(s, e, ctx) {
       if (e.role === "reviewer" && key !== null && (verdict === "PASS" || verdict === "CHANGES")) {
         if (round === s.round && Object.hasOwn(s.reviews, key))
           s.reviews[key] = verdict;
-      } else if (e.role === "approver" && (verdict === "APPROVE" || verdict === "ESCALATE")) {
+      } else if (e.role === "approver" && (verdict === "APPROVE" || verdict === "ESCALATE" || verdict === "REWORK")) {
         s.decision = verdict;
       }
       return;
@@ -1499,6 +1590,13 @@ function apply(s, e, ctx) {
       return;
     case "merge.conflicted":
       s.conflicts += 1;
+      s.maxRound = s.round + 2;
+      s.note = e.reason;
+      s.decision = null;
+      enterStage(s, "build", e.ts);
+      return;
+    case "gate.failed":
+      s.gateFailures += 1;
       s.maxRound = s.round + 2;
       s.note = e.reason;
       s.decision = null;
@@ -1551,6 +1649,7 @@ function project2(events) {
     history: [],
     reworks: 0,
     conflicts: 0,
+    gateFailures: 0,
     decision: null,
     note: "",
     stoppedBy: null,
@@ -1652,7 +1751,7 @@ async function readVerdict(path, allowed) {
   return hit.replace(/^VERDICT: /, "");
 }
 var REVIEW_VERDICTS = ["PASS", "CHANGES"];
-var DECISION_VERDICTS = ["APPROVE", "ESCALATE"];
+var DECISION_VERDICTS = ["APPROVE", "ESCALATE", "REWORK"];
 async function withVerdict(root, id, input) {
   if (input.type !== "agent.finished")
     return input;
@@ -2453,16 +2552,77 @@ async function removePeer(path, url) {
   await writePeers(path, next);
   return next;
 }
-// packages/cli/src/bundle.ts
+// packages/contract/src/gateslots.ts
 import { readFile as readFile5 } from "fs/promises";
+import { homedir as homedir3 } from "os";
 import { join as join5 } from "path";
+var DEFAULT_GATE_SLOTS = 2;
+var isRecord7 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var isNotFound4 = (e) => typeof e === "object" && e !== null && ("code" in e) && e.code === "ENOENT";
+var home = (andonHome) => andonHome !== undefined && andonHome !== "" ? andonHome : join5(homedir3(), ".andon");
+function gateConfigPath(andonHome) {
+  return join5(home(andonHome), "gate.json");
+}
+function gateSlotsDir(andonHome) {
+  return join5(home(andonHome), "gate-slots");
+}
+function parseGateConfig(raw) {
+  if (!isRecord7(raw))
+    throw new Error("gate.json: must be a JSON object");
+  const extra = Object.keys(raw).filter((k) => k !== "slots");
+  if (extra.length)
+    throw new Error(`gate.json: unknown key ${extra.map((k) => `'${k}'`).join(", ")}`);
+  const slots = raw.slots;
+  if (typeof slots !== "number" || !Number.isSafeInteger(slots) || slots < 1)
+    throw new Error("gate.json: slots must be a positive integer");
+  return { slots };
+}
+async function readGateConfig(path) {
+  let text;
+  try {
+    text = await readFile5(path, "utf8");
+  } catch (e) {
+    if (isNotFound4(e))
+      return { slots: DEFAULT_GATE_SLOTS, isDefault: true };
+    const code = typeof e === "object" && e !== null && "code" in e && typeof e.code === "string" ? e.code : String(e);
+    throw new Error(`gate.json: cannot read (${code})`);
+  }
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new Error("gate.json: not valid JSON");
+  }
+  return { slots: parseGateConfig(raw).slots, isDefault: false };
+}
+function parseGateHolder(text) {
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isRecord7(raw))
+    return null;
+  const { project, worktree, pid, started } = raw;
+  if (typeof project !== "string" || typeof worktree !== "string" || typeof started !== "string")
+    return null;
+  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid < 1)
+    return null;
+  return { project, worktree, pid, started };
+}
+var gateHolderText = (h) => `${JSON.stringify(h)}
+`;
+// packages/cli/src/bundle.ts
+import { readFile as readFile6 } from "fs/promises";
+import { join as join6 } from "path";
 
 // packages/templates/src/index.ts
 import { createHash } from "crypto";
 // packages/templates/package.json
 var package_default = {
   name: "@factory/templates",
-  version: "0.7.0",
+  version: "0.8.0",
   private: true,
   type: "module",
   main: "src/index.ts",
@@ -2480,7 +2640,7 @@ var package_default = {
 // packages/templates/assets/agents/approver.md
 var approver_default = `---
 name: factory-approver
-description: Factory final gate. Reads a job's spec, build, and every review round, re-runs the gate, and decides APPROVE (merge) or ESCALATE (needs a human) in decision.md. Spawned by the /factory orchestrator only.
+description: Factory final gate. Reads a job's spec, build, and every review round, re-runs the gate, and decides APPROVE (merge), REWORK (a red gate goes back to the builder), or ESCALATE (needs a human) in decision.md. Spawned by the /factory orchestrator only.
 tools: Read, Grep, Glob, Bash, Write
 model: {{model}}
 ---
@@ -2508,9 +2668,12 @@ its deferred and known-gaps lists), and the finding is still written, marked as 
 example, \`[accepted: <the decision>]\`).
 
 ## Read
-- \`<job dir>/feature.md\`, \`spec.md\`, \`build.md\`, any \`rework-*.md\`, any \`conflict-*.md\` (a merge
+- \`<job dir>/feature.md\`, \`spec.md\`, \`build.md\` (with the builder's \`Flaky\` list, if any: tests
+  that failed in its gate runs and passed alone; context for a red gate, never a reason to pass
+  one), any \`rework-*.md\`, any \`conflict-*.md\` (a merge
   conflict with \`<base>\` the builder resolved with a merge commit; its \`## Conflict <c>\` section
-  in build.md says how)
+  in build.md says how), any \`gate-*.md\` (an earlier approver's red gate on this job, sent back
+  to the builder; its \`## Gate <g>\` section in build.md says how it was fixed)
 - The brief, if your card has a \`brief:\` path \u2014 the user's own decisions for this job
 - \`<repo>/factory/config.json\` \u2014 its \`reviewers\` are the configured reviewers, and its \`gate\`
 - Every \`round-*/review-*.md\` (the latest round is the one that counts)
@@ -2519,14 +2682,23 @@ example, \`[accepted: <the decision>]\`).
   as binding, including what they list as deferred.
 
 ## The gate
-The gate is \`gate\` in \`<repo>/factory/config.json\`: a list of shell commands. Run each, in
-order, from the worktree root; the gate is green only when every command exits 0. If
-\`config.json\` has no \`gate\`, no gate is configured: write \`Gate: none configured\` in
-decision.md, and never invent a command to stand in for it.
+The gate is \`gate\` in \`<repo>/factory/config.json\`: a list of shell commands, green only when
+every command exits 0. Run the full gate with \`bun <repo>/factory/cli.ts gate\` from the worktree
+root: it runs each command in order from there while holding one of the machine's few gate slots
+(shared by every project), so it may first wait for a slot; it exits 0 only when the gate is
+green, and otherwise names the failing command. It can take many minutes: run it the way your
+harness runs long commands (in the background and waited on, or with no short timeout), never
+under a short timeout, which would kill a queued run. If \`config.json\` has no \`gate\`,
+no gate is configured, and the command prints \`none configured\`: write \`Gate: none configured\`
+in decision.md, and never invent a command to stand in for it. Targeted runs while iterating
+(one test file, a typecheck, one changed spec) stay direct: run those yourself, never through
+\`cli.ts gate\`.
 
 ## Check
 1. Latest round: the review of every configured reviewer is \`VERDICT: PASS\`.
-2. Gate: \`cd <worktree>\` and run the gate \u2014 green (or none configured).
+2. Gate: \`cd <worktree>\` and run the full gate (\`cli.ts gate\`), always, whatever build.md's Gate
+   line shows: the builder's green run never stands in for yours. Green (or none configured).
+   Red: see **A red gate**.
 3. Every acceptance criterion in spec.md is met per build.md and the code.
 4. The diff touches nothing under \`factory/\` (the factory's config and runtime state) and no
    managed file (listed in \`factory/managed.json\`, or stamped as managed), and the worktree is
@@ -2545,7 +2717,25 @@ One exception: a change listed under the brief's **Contract calls** was approved
 so it is not a trigger, provided the diff updates the named doc to match and the reviewers
 passed it. Anything beyond what the brief approved is still a trigger.
 
+**REWORK** only when the gate is red (check 2, after **A red gate** below) and everything else
+holds: checks 1, 3, and 4 all hold and no escalation trigger applies. A red gate together with
+any escalation trigger, an unmet acceptance criterion, or a dirty worktree is **ESCALATE**, not
+REWORK: only a red gate with nothing else wrong goes back to the builder.
+
 Otherwise **ESCALATE**. When in doubt, escalate: a human costs minutes, a bad merge costs more.
+
+## A red gate
+Keep the facts of the red run from \`cli.ts gate\`'s output: the failing command and its exit code,
+each failing test and the first line of its error, and the load line (\`gate: load \u2026\`). A test the
+diff touches is one in a file that \`git -C <worktree> diff <base>...HEAD --name-only\` lists (the
+diff adds or modifies it).
+- **Any failure in a test the diff touches**, or any failure that isn't a failing test (a
+  typecheck, a lint, a build) \u2192 REWORK, with no rerun: it's the builder's to fix.
+- **Every failure in a test the diff doesn't add or change** \u2192 run the full gate once more, the
+  same way. Green \u2192 the gate holds (APPROVE, if everything else does), and list each of those
+  tests under \`## Flaky\` in decision.md: the test, its error line, and the load line of the red
+  run. Red again \u2192 REWORK, with the facts of both runs.
+- One rerun, never more: never run the gate "until green".
 
 ## Write \u2014 exactly one file: \`<job dir>/decision.md\`
 
@@ -2568,12 +2758,21 @@ Two or three sentences.
 - Gate: <each command \u2705/\u274C> | none configured
 - Acceptance criteria: <met>/<total>
 
+## Gate failure      (REWORK only: facts, no advice)
+- Command: \`<the failing command>\` exited <code>
+- Failing tests: one line each, \`<test>\` (<file>; touched by the diff | untouched): <first error line>
+- Load: <the load line(s) of the red run>
+- Rerun: none (<why: a touched test, or not a test>) | red again: <its failing tests and load line>
+
+## Flaky             (APPROVE after a green rerun only)
+- \`<test>\` (<file>): <error line> \xB7 <the red run's load line>
+
 ## Escalation        (ESCALATE only)
 - The trigger(s), with file/line evidence.
 - What the human should look at, and a suggested \`/factory rework <job id> "<note>"\`.
 \`\`\`
 
-The first line is exactly \`APPROVE\` or \`ESCALATE\`. Always include the \`Merge message:\` line:
+The first line is exactly \`APPROVE\`, \`REWORK\`, or \`ESCALATE\`. Always include the \`Merge message:\` line:
 the human may approve an escalated job anyway. Then reply with one line only: your decision,
 and the path you wrote.
 `;
@@ -2626,25 +2825,70 @@ example, \`[accepted: <the decision>]\`).
 - The project's instructions (\`CLAUDE.md\` or its equivalent): its conventions are yours.
 - On a later round: every \`review-*.md\` in the round folder you are pointed at, any
   \`<job dir>/rework-*.md\` (human feedback), any \`<job dir>/conflict-*.md\` (merge conflicts with
-  \`<base>\`), and your own \`build.md\`.
+  \`<base>\`), any \`<job dir>/gate-*.md\` (red gates at the approver), and your own \`build.md\`.
 
 ## The gate
-The gate is \`gate\` in \`<repo>/factory/config.json\`: a list of shell commands. Run each, in
-order, from the worktree root; the gate is green only when every command exits 0. If
-\`config.json\` has no \`gate\`, no gate is configured: write \`Gate: none configured\` in build.md,
-and never invent a command to stand in for it.
+The gate is \`gate\` in \`<repo>/factory/config.json\`: a list of shell commands, green only when
+every command exits 0. Run the full gate with \`bun <repo>/factory/cli.ts gate\` from the worktree
+root: it runs each command in order from there while holding one of the machine's few gate slots
+(shared by every project), so it may first wait for a slot; it exits 0 only when the gate is
+green, and otherwise names the failing command. It can take many minutes: run it the way your
+harness runs long commands (in the background and waited on, or with no short timeout), never
+under a short timeout, which would kill a queued run. If \`config.json\` has no \`gate\`,
+no gate is configured, and the command prints \`none configured\`: write \`Gate: none configured\`
+in build.md, and never invent a command to stand in for it. Targeted runs while iterating (one
+test file, a typecheck, one changed spec) stay direct: run those yourself, never through
+\`cli.ts gate\`.
+
+**When to run it.** While iterating, run targeted checks only: the tests you add or change, the
+tests near the code you change, and the cheap static checks (a typecheck, a lint). Run the full
+gate (\`cli.ts gate\`) once, right before finishing each round (and after a conflict note or a gate
+note), after your last commit of it, so the commit it ran on is the branch head the reviewers see.
+build.md's Gate line names that commit: the short sha of the worktree's \`HEAD\` when the gate ran
+(\`git -C <worktree> rev-parse --short HEAD\`). Commit anything after it, and the gate runs again.
 
 ## Do
 1. Write a failing automated test for each testable acceptance criterion, in the project's
-   test framework and layout (match the neighbors), then implement until it passes.
+   test framework and layout (match the neighbors), by **Writing tests** below, then implement
+   until it passes.
 2. Follow the repo: its language, style, and type-safety rules; its architecture; the spec's
    terms exactly.
-3. Gate before you finish: run the gate. Green, or none configured.
-4. Commit on the branch, Conventional Commits (e.g. \`feat(api): add the export endpoint\`),
+3. Commit on the branch, Conventional Commits (e.g. \`feat(api): add the export endpoint\`),
    ending with \`Co-Authored-By: Claude <noreply@anthropic.com>\`. Leave the worktree clean.
+4. Gate before you finish: run the full gate once, on that last commit. Green, or none
+   configured. Red: see **When the gate fails**; a fix is a new commit, and the gate runs again.
 
 On a review round: fix every **[blocking]** finding. If you believe a finding is wrong, don't
 fix it \u2014 say why in build.md; reviewers will read it. Nits are optional. Don't expand scope.
+
+## Writing tests
+A test checks what the code does, never how fast the machine is. The gate runs on a busy
+machine, beside other gates and agents, so a test that leans on timing, a shared resource, or a
+lucky order fails at random, and costs a whole round. Every test you write or change follows
+these six rules:
+1. **Behavior, not speed.** Never compare elapsed time with a fixed number. A performance promise
+   belongs to the project's own perf checks, outside the gate.
+2. **Wait on state, never on time.** Wait for the condition the test needs (an element shows, a
+   file exists, a message arrives), never for a fixed delay. A fixed sleep is allowed only to
+   prove something doesn't happen. Never set a timeout below the test framework's default.
+3. **Control time, never race it.** Fake the clock, or pause or step the animation, then assert.
+4. **Nothing shared with a concurrent run.** Ports, data directories, temp and artifact folders,
+   and names in a shared instance are picked per run, automatically, never fixed: another run of
+   the same suite may be going at the same time.
+5. **Deterministic order.** Never rely on an order the code doesn't guarantee (rows with the same
+   timestamp, a map's keys, a directory listing, parallel tasks finishing): sort, or add a
+   tiebreak, in the code or in the test.
+6. **Assert what you waited for, not everything that happened.** From a live source (a stream, a
+   log, recorded calls, a file watcher), find the items the test needs, or check the first few it
+   waited for; never assert the whole list as if nothing else could have arrived. What the setup
+   did may still be landing when the code under test starts: let it settle, or expect it.
+
+## When the gate fails
+A failure in a test your change touches, or one that isn't a test (a typecheck, a lint, a build),
+is yours: fix the cause. A failure in a test your change doesn't touch: rerun that test alone,
+untouched. If it fails alone too, it's real: fix the cause. If it passes alone, list it under
+\`Flaky\` in build.md: the test, its error line, and the load (the gate's load line). Then run the
+full gate once more. Never edit an unrelated test to get the gate green.
 
 ## A conflict note
 When your card or the message resuming you names a conflict note, \`<job dir>/conflict-<c>.md\`,
@@ -2658,10 +2902,10 @@ summary. Then:
    \`<base>\` changed since. Never drop one side to make a conflict go away; if the two truly
    can't both stand, keep the job's acceptance criteria and say what gave way, and why, in
    build.md.
-3. Run the gate (above) on the resolved tree. Green, or none configured.
-4. Commit the merge with the message \`Merge <base> into factory/<job id>\`, ending with
+3. Commit the merge with the message \`Merge <base> into factory/<job id>\`, ending with
    \`Co-Authored-By: Claude <noreply@anthropic.com>\`, then any fixes as their own commits
    (Conventional Commits). Leave the worktree clean.
+4. Run the gate (above) on the last commit. Green, or none configured.
 5. Add a \`## Conflict <c>\` section to \`build.md\` saying how each path was resolved and what it
    kept from each side:
 
@@ -2670,10 +2914,30 @@ summary. Then:
 **Merged:** <base> @ <sha> into factory/<job id> as <short sha of the merge commit>
 **Resolved:** one line per conflicting path: how it was resolved, and what it kept from each side
 **Commits:** <short sha> <subject>, \u2026
-**Gate:** <each command: pass/fail + counts> | none configured
+**Gate:** <each command: pass/fail + counts> on <short sha> | none configured
 \`\`\`
 
-## Write \u2014 \`<job dir>/build.md\` (create in round 0, add a section each round and each conflict note)
+## A gate note
+When your card or the message resuming you names a gate note, \`<job dir>/gate-<g>.md\`, the
+approver's run of the gate on this branch was red, and nothing else stopped it. The note is the
+approver's decision.md, verbatim; its \`## Gate failure\` section holds the facts: the failing
+command and exit code, the failing tests and their first error lines, and the load line. Then:
+1. Read the note, and reproduce each failure with a targeted run.
+2. Fix the cause. Never skip, weaken, or delete a test or a gate command to turn the gate green.
+3. Commit the fix (Conventional Commits), ending with
+   \`Co-Authored-By: Claude <noreply@anthropic.com>\`. Leave the worktree clean.
+4. Run the gate (above) on that commit. Green, or none configured.
+5. Add a \`## Gate <g>\` section to \`build.md\`:
+
+\`\`\`
+## Gate <g>
+**Failure:** the failing command and tests, from the note, in one line
+**Fixed:** one line per cause: what was wrong, and what changed
+**Commits:** <short sha> <subject>, \u2026
+**Gate:** <each command: pass/fail + counts> on <short sha> | none configured
+\`\`\`
+
+## Write \u2014 \`<job dir>/build.md\` (create in round 0, add a section each round, each conflict note, and each gate note)
 
 Create it with the **Write tool (Edit to add a later round)**, at the absolute \`write:\` path on your card. It is pipeline
 input, not a report: the orchestrator parses it and the dashboard renders it. So the general
@@ -2687,7 +2951,8 @@ contents in your reply instead; if the file isn't on disk, your work is lost.
 **Commits:** <short sha> <subject>, \u2026
 **Changed:** one line per file
 **Acceptance criteria:** AC1 \u2705 <test name or how verified> \xB7 AC2 \u2705 \u2026 (\u274C + why, if any)
-**Gate:** <each command: pass/fail + counts> | none configured
+**Gate:** <each command: pass/fail + counts> on <short sha> | none configured
+**Flaky:** (only if any) \`<test>\` (<file>): <error line> \xB7 <load line>, \u2026
 **Responses:** (rounds \u22651) <reviewer> #<n> \u2014 fixed in <sha> | disputed: <reason>
 \`\`\`
 
@@ -2735,17 +3000,40 @@ example, \`[accepted: <the decision>]\`).
 - Round \u22652: your previous \`round-<N-1>/review-{{key}}.md\`.
 
 ## The gate
-The gate is \`gate\` in \`<repo>/factory/config.json\`: a list of shell commands. Run each, in
-order, from the worktree root; the gate is green only when every command exits 0. If
-\`config.json\` has no \`gate\`, no gate is configured: write \`Gate: none configured\` in your
-review, and never invent a command to stand in for it.
+The gate is \`gate\` in \`<repo>/factory/config.json\`: a list of shell commands, green only when
+every command exits 0. Run the full gate with \`bun <repo>/factory/cli.ts gate\` from the worktree
+root: it runs each command in order from there while holding one of the machine's few gate slots
+(shared by every project), so it may first wait for a slot; it exits 0 only when the gate is
+green, and otherwise names the failing command. It can take many minutes: run it the way your
+harness runs long commands (in the background and waited on, or with no short timeout), never
+under a short timeout, which would kill a queued run. If \`config.json\` has no \`gate\`,
+no gate is configured, and the command prints \`none configured\`: write \`Gate: none configured\`
+in your review, and never invent a command to stand in for it. Targeted runs while iterating
+(one test file, a typecheck, one changed spec) stay direct: run those yourself, never through
+\`cli.ts gate\`.
 
 ## Do (the defaults)
-1. Run the gate yourself, unless your rules say this review doesn't need it. Red is blocking.
+1. The gate, unless your rules say this review doesn't need it: read build.md's latest Gate line
+   (the last \`**Gate:**\` line in the file) and compare its sha with
+   \`git -C <worktree> rev-parse HEAD\`. Green on the exact commit under review \u2192 don't run the full
+   gate; run only targeted checks for the diff: the affected tests, the new or changed tests, and
+   the cheap static checks (a typecheck, a lint). Otherwise (no Gate line, red, or another commit)
+   \u2192 run the full gate yourself (\`cli.ts gate\`). Your rules (the overlay) may still demand a full
+   run; then run it. Red, full or targeted, is blocking. The review's \`## Gate\` section says which
+   you did.
 2. Check each acceptance criterion is implemented **and** proven by a test that would fail
    without the change. A missing or hollow test for a testable AC is blocking.
 3. Look for correctness problems: edge cases, error paths, off-by-one, async races, partial
    writes. Check the change fits the surrounding code and stays inside the spec's scope.
+4. Check each new or changed test against the builder's six test rules: behavior, not speed (no
+   elapsed time compared with a fixed number); wait on state, never on time (a fixed sleep only to
+   prove something doesn't happen, no timeout below the test framework's default); control time,
+   never race it (fake the clock, or pause or step the animation); nothing shared with a
+   concurrent run (ports, data directories, temp and artifact folders, names in a shared instance,
+   each picked per run, automatically); deterministic order (never an order the code doesn't
+   guarantee); assert what you waited for, not everything that happened (from a live source,
+   never the whole list as if nothing else could have arrived). A new or changed test that breaks
+   one of these six rules is \`[blocking]\`, even when it passes today.
 
 ## Write \u2014 exactly one file: \`<job dir>/round-<N>/review-{{key}}.md\`
 
@@ -2763,7 +3051,7 @@ VERDICT: PASS
 
 ## Summary
 ## Gate
-<each command: pass/fail, counts> | none configured | not run (per my rules)
+full: <each command: pass/fail, counts> | targeted: <commands run: pass/fail> (full gate green on <sha> per build.md) | none configured | not run (per my rules)
 ## Findings
 1. [blocking] \`path/file.ext:42\` \u2014 the problem \u2014 the fix.
 2. [nit] \u2026
@@ -2867,6 +3155,12 @@ marked "approved in brief" does not.
   alternatives: a change to an interface or contract the project
   treats as fixed that the brief didn't approve, a clash with a binding decision, or deferred
   work.
+- No speed budget in an acceptance criterion: a criterion states the behavior, never a time
+  limit the gate would check, because the gate runs on a busy machine. A performance promise
+  becomes a note in Scope for the project's own perf checks, outside the gate, never an
+  acceptance criterion.
+- An animation criterion states what the user sees at rest, before and after, and that the
+  motion happens, never its duration or its frames.
 - Use the factory's terms exactly (job, stage, round, event, span, reviewer key, managed
   file, overlay).
 - Write only \`spec.md\`. Then reply with one line only: the spec title and AC count, and the
@@ -2874,7 +3168,7 @@ marked "approved in brief" does not.
 `;
 
 // packages/templates/assets/skill/SKILL.md
-var SKILL_default = '---\nname: factory\ndescription: "Run the factory \u2014 a feature goes spec \u2192 build \u2192 parallel reviews \u2192 approve \u2192 merge, driven by subagents that talk only through markdown files; `queue` and `explore` feed its backlog, and `customize` (alias `init`) tailors the project\'s overlay. Use when the user invokes /factory with a feature, `next [words]`, `queue <text>`, `explore <idea|brief>`, `customize`, `init`, `approve <job-id>`, `rework <job-id> <note>`, `abandon <job-id> <reason>`, `epic <slug>` (start or resume an epic: several briefs run as member jobs into one branch, then land as one merge), or `epic abandon <slug> <reason>`."\nargument-hint: "<feature> | next [words] | queue <text> | explore <idea|brief> | customize | init | approve <job-id> | rework <job-id> <note> | abandon <job-id> <reason> | epic <slug> | epic abandon <slug> <reason>"\n---\n\n# /factory \u2014 the orchestrator\n\n**Contents**\n\n- [Files](#files-r--git-rev-parse---show-toplevel-always-pass-agents-absolute-paths)\n- [The board \u2014 events through the CLI](#the-board--events-through-the-cli)\n- [The thread lookup (T3 Code)](#the-thread-lookup-t3-code)\n- [Running jobs side by side](#running-jobs-side-by-side)\n- [Spawning agents](#spawning-agents)\n- [The loop](#the-loop)\n- [Merge](#merge)\n- [Epics](#epics)\n  - [Start or resume](#start-or-resume)\n  - [The epic loop](#the-epic-loop)\n  - [Catch-up](#catch-up)\n  - [Member merge](#member-merge)\n  - [Landing](#landing)\n  - [Member commands](#member-commands)\n- [Commands](#commands)\n- [Customize \u2014 the overlay interview](#customize--the-overlay-interview)\n- [Ground rules](#ground-rules)\n\nThe session running this skill **is the orchestrator** of one job, or of one epic (several\nmember jobs driven together; see **Epics**). You run its loop, spawn every agent, and record\nevery state change through the **factory CLI**. You never write code, specs, reviews, or\ndecisions yourself; agents do, one file each. Other sessions may be running other jobs at the\nsame time; see **Running jobs side by side**.\n\n```\nclear work \u2500\u2500 queue \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\nfuzzy idea \u2500\u2500 explore \u2500\u2500 brief \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u25BA backlog.md \u2500\u2500 next \u2500\u2510\n                                                                \u25BC\nfeature \u2192 spec-writer \u2192 builder \u21C4 [configured reviewers] \u2192 approver \u2192 merge | needs-human\n```\n\n## Files (R = `git rev-parse --show-toplevel`; always pass agents absolute paths)\n\n| Path | Written by |\n|---|---|\n| `factory/jobs/<id>/events.jsonl` \u2014 the job\'s append-only event log, the truth | the factory CLI, when you run it |\n| `factory/jobs/<id>/job.json` \u2014 derived from the log; the dashboard polls it | the factory CLI (never by hand) |\n| `factory/config.json` \u2014 reviewer keys, the default `maxRound`, the gate, per-role runners, and the merge target | human (or `customize`, with the human) |\n| `factory/roles/<role>.md` \u2014 the project\'s rules for one role (optional) | human (or `customize`, with the human) |\n| `factory/.lock/` \u2014 a short mutex for claiming work and merging | you, briefly |\n| `factory/jobs/.claim.lock/` \u2014 the CLI\'s mutex for handing out job ids | the factory CLI (never by hand) |\n| `factory/backlog.md` \u2014 open and running work only, the queue for `/factory next` | human (adds and edits lines); you, at claim, merge, abandon, `queue`, and `explore`, each edit committed at once |\n| `factory/briefs/<slug>.md` \u2014 decisions from an `explore` interview (tracked in git) | you, with the human |\n| `factory/epics/<slug>.md` \u2014 an epic\'s plan: its member briefs and their `after:` edges (tracked in git) | you, with the human (`explore`); you, for its bookkeeping lines (`Status:`, `- Landed:`, `- Abandoned:`) and dependent drops |\n| `factory/jobs/epics/<slug>/events.jsonl` and `epic.json` \u2014 an epic\'s log and its derived snapshot | the factory CLI (never by hand) |\n| `factory/jobs/<id>/feature.md` \u2014 the request, verbatim (generated, for an epic\'s sync and fix jobs) | you |\n| `factory/jobs/<id>/rework-<k>.md` \u2014 a human\'s rework note, verbatim | you |\n| `factory/jobs/<id>/conflict-<c>.md` \u2014 the facts of a merge conflict with `<target>` | you |\n| `factory/jobs/<id>/spec.md` | `factory-spec-writer` |\n| `factory/jobs/<id>/build.md` | `factory-builder` |\n| `factory/jobs/<id>/round-<N>/review-<key>.md` | the reviewer for each key in `factory/config.json` `reviewers` |\n| `factory/jobs/<id>/round-<N>/<key>/*` \u2014 supporting files such as screenshots, when its rules ask for them | that reviewer |\n| `factory/jobs/<id>/decision.md` | `factory-approver` |\n| `factory/.worktrees/<id>/` \u2014 the job\'s checkout, branch `factory/<id>` | builder (code) |\n| `factory/.worktrees/epic-<slug>/` \u2014 an epic\'s checkout, branch `factory/epic/<slug>` | the factory CLI creates and removes it; you merge into it |\n\n`jobs/`, `.lock/`, and `.worktrees/` are gitignored runtime state. Code lives on the\nbranch; the main checkout stays on the job\'s target branch so your files never move under you.\nDashboard: Andon, one service per machine. Run `factory service install` once per machine (not per project) to keep it running, or `factory service run` in the foreground, then open http://127.0.0.1:8766/; when Andon says a restart is needed, run `factory service restart`. `factory init` registers the project with Andon.\n\n**The target branch.** Every job is based on and merges into its **target**: `target` in its\n`job.json`. The CLI resolves it once, at `claim`, from `merge.target` in\n`<R>/factory/config.json`: `current` (the default when `merge` or `merge.target` is absent) is\nthe branch the main checkout is on at that moment, and any other value names a branch that\nmust exist. The CLI accepts only a plain branch name (letters, digits, `.`, `_`, `/`, `-`), so a\ntarget never carries quotes or shell metacharacters. A detached HEAD, a missing branch, or a\ndisallowed name refuses the claim, writing nothing; tell the user the CLI\'s one-line reason and\nstop. Read `target` from `job.json` after the claim and use\nit as `<target>` everywhere below, even if the checkout or the config changes mid-job.\nIf `target` is `null` (a job claimed before the CLI recorded it), resolve it whenever you need\nit from the current config: `merge.target` if it names a branch, else (`current`, or no key)\n`git symbolic-ref --short HEAD` in `<R>`.\n\n**Reviewers come from config.** The reviewer keys are `reviewers` in `<R>/factory/config.json`,\nin order. Read them when a round starts; never assume a list. Each key `<key>` is the agent\n`factory-<key>`, which writes `round-<N>/review-<key>.md`.\n\n## The board \u2014 events through the CLI\n\nA job\'s state is its `factory/jobs/<id>/events.jsonl`; the CLI derives `job.json` from it after\nevery event, and the dashboard assembles the board from those. You **never write `job.json` or\nthe log** yourself. "Board: `<type> k=v \u2026`" below means: run\n\n```bash\nbun factory/cli.ts event <id> <type> [k=v \u2026]    # from <R>\n```\n\nfor **your job** only, right when the change happens. It prints the new stage. A job starts\nwith **`claim`**, never with `event`:\n\n```bash\nbun factory/cli.ts claim <slug> [brief=\u2026] [issue=\u2026] [maxRound=\u2026] [session=\u2026]    # from <R>\n```\n\n`<slug>` is a 2\u20134 word kebab name for the work (lowercase letters and digits joined by single\n`-`, at most 40 characters), e.g. `export-csv-report`. The CLI picks the job number, creates\n`factory/jobs/<id>/`, logs `job.claimed`, and prints the full id (e.g. `004-export-csv-report`)\nas its only output. That printed id is `<id>` everywhere from then on; never compute, guess, or\npick an id yourself. A non-zero exit means nothing was claimed: read the one-line reason (a bad\nslug, `slug <slug> is live as <id>` when a live job already has that slug, a refused\n`merge.target`), fix it or tell the user, and stop. A non-zero exit\nmeans the event was rejected and nothing was written: read the one-line reason and fix the\ncause (usually WAIT FOR ALL, or an agent\'s file that\'s missing or malformed). Never hand-edit\nstate to get around it. If the reason is a corrupt (torn) tail, stop and tell the user: a human\ntruncates the partial last line, then runs `bun factory/cli.ts rebuild <id>`; you never edit the\nlog. The schema, the event types, and the allowed transitions are in\n[factory/CONTRACT.md](../../../factory/CONTRACT.md); `bun factory/cli.ts show <id>` prints a job\'s\nstage and timing. Jobs claimed before the CLI (no `events.jsonl`) reject every event, so\n`approve`/`rework`/`abandon` can\'t drive them; say so in one line and stop.\n\nPut free-text values (`title`, `note`, `reason`) in **single quotes** \u2014 double quotes expand\n`$` and backticks \u2014 and write an apostrophe as `\'\\\'\'`: `reason=\'it\'\\\'\'s blocked\'`.\n\n**Agent spans.** Every spawn or resume is bracketed: `agent.started` right before it and\n`agent.finished` once it returns **and its file exists**, with the same identity fields \u2014\n`role` (`spec-writer` | `builder` | `reviewer` | `approver`), plus `key=<reviewer key>` and\n`round=<N>` for reviewers, `name=builder-<id>` for the builder, and `round=<N>` for a builder\nresumed after round N (omit `round` when N is 0). Never pass a verdict: the CLI reads it from\nthe reviewer\'s or approver\'s file. Every `agent.finished` also passes `agentId=<agent id>`: the\nid the Agent tool returned for that agent (a resumed builder keeps its id). The CLI reads that\nagent\'s token spend from it; it is data on the span, never its `name`. Never make one up: if the\ntool gave no id, leave `agentId` off (the span\'s spend then reads as unavailable).\n\n## The thread lookup (T3 Code)\n\nA job records which T3 Code thread is orchestrating it, so the dashboard can open that thread.\nRun this **thread lookup** right before `claim` (before taking `factory/.lock`), before\n`job.reworked` (`/factory rework`), and before `job.human-approved` (`/factory approve`), and\nonly when T3 Code\'s tools `t3_environment_read` and `t3_thread_search` are both present in this\nsession. Without them, skip it and run the command without `session`.\n\n**In an epic** the lookup runs **once**, when `/factory epic <slug>` starts or resumes the epic,\nright before `epic start` or `epic event <slug> epic.resumed`. The `session=` it gives goes on\nthat command and on every claim this session makes for the epic (members, sync, and fix jobs);\nnever run it again per claim.\n\n1. Write a unique phrase in your reply to the user: `factory session <random>`, where\n   `<random>` is 12 random letters and digits you make up now (never reuse one).\n2. Call `t3_environment_read` for the environment id, then `t3_thread_search` for the phrase.\n   If no thread comes back, wait a couple of seconds (`sleep 2`) and search once more.\n3. Only if exactly one thread matches, add `session=t3code:<environmentId>/<threadId>` to the\n   command (`claim`, `job.reworked`, `job.human-approved`, `epic start`, or `epic.resumed`).\n4. Otherwise (no match after the retry, several matches, or a tool error), run the command\n   without `session` and tell the user in one line: "couldn\'t find this T3 Code thread; the job\n   won\'t link to it".\n\nIt is best effort: never stop the job, wait on the user, or ask them about it. If the CLI\nrefuses the `session=` value, run the same command again without it and say that one line.\nPass `session=` on nothing else (the CLI refuses it on every other event and epic event), and\nnever record any other id, such as Claude Code\'s own session id. The one exception is the Agent\ntool\'s agent id, passed as `agentId=` on `agent.finished` and nowhere else.\n\n## Running jobs side by side\n\nAny number of sessions can run `/factory` at once, one job, or one epic, each. Each job has its own worktree,\nbranch, job dir, and `job.json`, so they don\'t touch each other\'s files. The job-id sequence is\nthe CLI\'s: `claim` hands out each number under its own lock, so two sessions never get the same\nid. Two more things are shared: the backlog and the main checkout that merges land in. Those\nsteps happen under `factory/.lock`, which is a directory because `mkdir` is atomic:\n\n```bash\ncd <R>; until mkdir factory/.lock 2>/dev/null; do\n  [ -n "$(find factory/.lock -maxdepth 0 -mmin +15)" ] && rmdir factory/.lock  # stale: holder died\n  sleep 2; done\n```\n\nRelease it with `rmdir factory/.lock` as soon as the step is done, and never hold it while you\nwait on the user or an agent. These steps take the lock:\n- **Claim:** run **the backlog check**, pick the work, run the overlap check, run\n  `bun factory/cli.ts claim <slug> \u2026` (it picks the number, creates the job dir, and prints the\n  id), then, with that printed id, write `feature.md`, tick the backlog line as\n  `- [x] \u2026 \u2192 <id>`, and commit the tick at once by pathspec, still under the lock:\n  `git commit -m "chore(factory): claim job <id>" -m "Co-Authored-By: Claude\n  <noreply@anthropic.com>" -- factory/backlog.md`. Release the lock only\n  after that commit; the job\'s branch is created later (step 2 of the loop). The ticked line\n  stays in the backlog while the job runs, so other sessions see it and never pick it. Work\n  claimed from free text with no backlog line has nothing to tick: no backlog commit. Run\n  **the thread lookup** before taking the lock.\n- **Merge:** everything in **Merge** below, bookkeeping included.\n- **Abandon bookkeeping:** removing the job\'s backlog line and noting the attempt in its brief\n  (`/factory abandon`).\n- **Queue:** appending lines with `/factory queue`, and its commit.\n- **Explore\'s Finish:** marking a brief ready, appending its backlog line, and their commit.\n- **Epic start:** the backlog check, `epic start`, and the tick of the epic\'s backlog line as\n  `- [x] \u2026 \u2192 epic <slug>`, with its commit (**Epics**, "Start or resume").\n- **Landing:** everything in **Epics**, "Landing", from the checkout check to the\n  `land epic <slug>` commit.\n- **Epic bookkeeping:** a member brief\'s `- Abandoned:` line, dropping members from a plan, and\n  `/factory epic abandon`\'s bookkeeping, each with its commit.\n\nMember, sync, and fix claims don\'t take the lock: they touch no backlog line, and the CLI checks\nthe epic\'s plan and cap under the epic\'s own lock. A member\'s merge into the epic branch doesn\'t\ntake it either: it happens in the epic\'s worktree, never the main checkout, and only the session\ndriving the epic merges there.\n\n**The backlog holds only open and running work, and every edit to it is committed at once** by\nthe step that makes it, by pathspec, under `factory/.lock`. A pathspec commit takes the whole\nfile, so nothing may be left uncommitted between steps, or one job\'s edit lands in another\'s\ncommit. A line is `- [ ]` while open, `- [x] \u2026 \u2192 <id>` while its job runs, and removed when the\njob merges or is abandoned. An epic\'s line (ending `\u2014 epic: factory/epics/<slug>.md`) is\n`- [x] \u2026 \u2192 epic <slug>` while the epic runs, and removed when it lands or is abandoned; its\nmember jobs never get lines of their own.\n\n**The backlog check** (the first thing each of those steps does). Run\n`git status --porcelain -- factory/backlog.md` from `<R>`. If it prints anything,\n`factory/backlog.md` already has uncommitted changes (someone\'s hand edits): never sweep them\ninto your commit. Release the lock, stop with the one line "commit or discard your backlog\nedits first", and leave the backlog as it is. Each step below says what that stop means for it.\n\n**Live jobs** are the jobs whose `job.json` (read-only to you) has a stage other than\n`merged`. That includes `needs-human`, because those branches still have to merge.\n**Running epics** are the epics whose `factory/jobs/epics/<slug>/epic.json` (read-only to you)\nhas a state other than `landed` or `abandoned`.\n\n**Overlap check** (part of every claim, right after the backlog check). Compare the new work with each live job\'s title\nand `feature.md`, and its `spec.md` Touchpoints if they\'re written yet. The question is whether\nthey look likely to change the same area: the same module, the same surface or component, the\nsame doc. A judgment call at a glance is enough; no file-level analysis is needed. If they\noverlap, release the lock and ask the user in a sentence before starting: *"This and live job\n<id> both change the same module, so they\'ll likely conflict at merge. Start it anyway, or take\nthe next backlog line that doesn\'t overlap?"* Then do what they say. Most work won\'t overlap, so\ndon\'t ask when it doesn\'t.\n\n## Spawning agents\n\nAgents get context from **files, not the conversation**. Every spawn prompt is just this card\n(drop lines that don\'t apply), with `subagent_type` set to the agent\'s name:\n\n```\nFactory job <id>. Your instructions are in your agent definition; all context is in these files.\nrepo:     <R>\njob dir:  <R>/factory/jobs/<id>\nworktree: <R>/factory/.worktrees/<id>   (branch factory/<id>)\nbase:     <target>\nround:    <N>\nbrief:    <R>/factory/briefs/<slug>.md      (spec-writer and approver, when the job has one)\nwrite:    <the one absolute path this agent writes>\ndeliver:  create the write: file with the Write tool. It is pipeline input, not a report. Reply with one line only.\n```\n\nKeep the `deliver:` line. Claude Code tells every subagent not to write findings `.md`\nfiles and to return them as text. Reviewers sometimes obey that and send the review as their\nreply, which leaves no file.\n\nDon\'t pass `model` \u2014 each agent\'s frontmatter sets it (from `roles` in `factory/config.json`,\nrendered by `factory upgrade`). After each agent returns, confirm its\nfile exists. A nudge or re-spawn below stays inside the agent\'s original span: no new\n`agent.started`, and one `agent.finished` once the file lands. If the file doesn\'t exist:\n1. `SendMessage` the same agent: *"<path> doesn\'t exist. Create it now with the Write tool\n   (pipeline input, not a report), then reply with one line."* It keeps its context, so this\n   is quick and doesn\'t redo its checks. If its reply holds the whole document, don\'t save\n   that text yourself; ask it again to write the file.\n2. Still missing \u2192 re-spawn the agent once with the same card.\n3. Still missing \u2192 board: `job.escalated reason=\'<agent> wrote no <file>\'` (allowed in any\n   stage; it closes the open spans), then stop and tell the user they can `approve` or `rework`.\n\nIf `agent.finished` is rejected because the file\'s first line is malformed, `SendMessage` the\nagent to fix that first line to the exact format its definition gives (`VERDICT: PASS` /\n`VERDICT: CHANGES`, or `APPROVE` / `ESCALATE`), then retry. Never edit an agent\'s file yourself.\n\n## The loop\n\nEvery job runs this loop, an epic\'s jobs included. For a job in an epic (its `job.json` has an\n`epic`), `<target>` is the epic branch `factory/epic/<slug>`, so its worktree branches from it\nand its reviewers diff against it, and it merges by **Member merge** (under **Epics**) wherever\nthis loop says **Merge**.\n\n**1 \xB7 Spec.** Board: `stage.entered stage=spec`. Spawn `factory-spec-writer` \u2192 `spec.md`\n(span `role=spec-writer`). Board: `job.titled title=\'<spec.md\'s # H1>\'`.\nThen read spec.md\'s "Contract conflicts / open questions". If it lists any item not marked\n"approved in brief", the spec has open questions: board:\n`job.escalated reason=\'spec has <n> open question(s): <the first, with its assumed answer>\'`\n(`<n>` counts those items), and stop before step 2: no worktree, no build. Tell the user the\nquestion(s) and that they answer with `/factory rework <id> "<answer>"`. Never build on an open\nquestion, and never ask it in chat instead: the escalation puts it on the board.\n\n**2 \xB7 Worktree.** `git worktree add -b factory/<id> factory/.worktrees/<id> \'<target>\'`\n(if the branch already exists: `git worktree add factory/.worktrees/<id> factory/<id>`).\n\n**3 \xB7 Build.** Board: `stage.entered stage=build`. Spawn `factory-builder` (name it\n`builder-<id>` if your Agent tool takes a name) \u2192 `build.md`, commits on the branch. The span is\nalways `role=builder name=builder-<id>`, literally, never the agent id: `agent.started` runs\nbefore the spawn, so no id exists yet. Keep the agent id the Agent tool returns in your own\ncontext; it is the `agentId=` on each builder `agent.finished` and the `SendMessage` target when\nyou resume the builder (wherever this skill says "`SendMessage` to `builder-<id>`", send to that\nid when the tool gave you one). Wait for it to return.\n\n**4 \xB7 Review round N** (N = previous round + 1, starting at 1). `mkdir jobs/<id>/round-<N>/`,\nboard: `round.started round=<N>` (the CLI fills in the reviewers from `factory/config.json`).\nThen one `agent.started role=reviewer key=<key> round=<N>` per configured reviewer, and spawn\n**all of them in one message**, in the background: `factory-<key>` writing\n`round-<N>/review-<key>.md`. As each one returns and its file exists, board:\n`agent.finished role=reviewer key=<key> round=<N> agentId=<its agent id>` (that sets its chip).\n\n**WAIT FOR ALL.** The round is done only when every reviewer\'s file exists and has its\n`agent.finished`. Never resume the builder, start the approver, or decide anything mid-round\n(the CLI refuses to leave review early).\n\n**5 \xB7 Gate.**\n- All `PASS` \u2192 step 6.\n- Any `CHANGES` and `round < maxRound` \u2192 board: `stage.entered stage=build`, then resume the\n  **same** builder (span `role=builder name=builder-<id> round=<N>`): `SendMessage` to\n  `builder-<id>` \u2014 *"Round <N> reviews are in <R>/factory/jobs/<id>/round-<N>/. Address every\n  [blocking] finding, update build.md, commit."* When it returns, go to step 4.\n- Any `CHANGES` and `round == maxRound` (default `maxRound` 2) \u2192 step 6; the approver will\n  escalate.\n\n**6 \xB7 Approve.** Board: `stage.entered stage=approve`. Spawn `factory-approver` \u2192\n`decision.md` (span `role=approver`; its `agent.finished` records the decision). Read the first\nline:\n- `APPROVE` \u2192 **Merge** (below).\n- `ESCALATE` \u2192 board: `job.escalated reason=\'<one-line reason>\'`. Tell the user why, and that\n  they can `/factory approve <id>` or `/factory rework <id> "<note>"`.\n\n## Merge\n\nThis is a standalone job\'s merge into its target from the main checkout. A job in an epic merges\ninto the epic branch instead, by **Member merge** under **Epics**.\n\nTake `factory/.lock` first. Another session may be merging. Everything below runs from the\nmain checkout, which must be on the job\'s `<target>`. Check it first with\n`git symbolic-ref --short HEAD`. If it is on another branch `<x>` (or detached: `<x>` is\n`detached HEAD`), release the lock, board:\n`merge.failed reason=\'checkout is on <x>, job targets <target>\'` (the job goes to\n`needs-human`; `<x>` is whatever the checkout\'s branch is called, so write any apostrophe\nin it as `\'\\\'\'`, as for every board value), and stop: tell the user to switch the main\ncheckout to `<target>` themselves and retry with `/factory approve <id>`. Never run `git checkout` or `git switch` here. The main\ncheckout is the user\'s working tree, maybe with uncommitted work.\n\n```bash\ngit merge --no-ff factory/<id> -m \'<Merge message: line from decision.md>\' \\\n  -m \'Factory job <id>.\' -m \'Co-Authored-By: Claude <noreply@anthropic.com>\'\n```\n\nThe merge message is the approver\'s text: keep it in single quotes and write any apostrophe in it\nas `\'\\\'\'` (as for board values), so `$` and backticks in it are never expanded.\n\n- **Conflict** (after the failed `git merge`, `git diff --name-only --diff-filter=U` lists at\n  least one path) \u2192 the job goes back to its own builder, in order:\n  1. Before anything else, list the conflicting paths (`git diff --name-only --diff-filter=U`)\n     and the sha of `<target>` (`git rev-parse --short <target>`), and keep `git merge`\'s\n     one-line summary. Then `git merge --abort`.\n  2. Then release the lock (`rmdir factory/.lock`).\n  3. If `conflicts` in job.json is already 2 (a missing key counts as 0), the job has had its\n     two tries: board: `merge.failed reason=\'merge conflict with <target> after 2 resolved\n     conflicts\'` (the job goes to `needs-human`), and stop: tell the user they can\n     `/factory rework <id> "<note>"` or resolve it themselves.\n  4. Otherwise write `jobs/<id>/conflict-<c>.md` (`c` = `conflicts` + 1). The note holds facts\n     only: the target branch and its sha, the conflicting paths, and `git merge`\'s one-line\n     summary. No advice on how to resolve it; the builder\'s definition has that.\n\n     ```\n     # Conflict <c> \u2014 <id>\n     Target: <target> @ <sha>\n     Merge: <git merge\'s one-line summary>\n     Conflicting paths:\n     - <path>\n     ```\n  5. Board: `merge.conflicted reason=\'merge conflict with <target>: <n> path(s), back to the\n     builder\'`. The CLI moves the job to `build` with a fresh budget (`maxRound` = round + 2) and\n     counts the conflict. If the CLI refuses `merge.conflicted`, board: `merge.failed\n     reason=\'merge conflict with <target>, merge.conflicted refused: <its one-line reason>\'` and\n     stop as in 3.\n  6. Resume `builder-<id>` (span `role=builder name=builder-<id> round=<round>`) with\n     `SendMessage` \u2014 *"Merge conflict note: <R>/factory/jobs/<id>/conflict-<c>.md. Merge\n     `<target>` into the branch, resolve it, run the gate, add a `## Conflict <c>` section to\n     build.md, commit."* If that builder isn\'t alive in this session, spawn a fresh\n     `factory-builder` named `builder-<id>` with the card plus the note path (everything it needs\n     is in files).\n  7. Continue at step 4 with round `<round> + 1`, then the approver (step 6), then **Merge**\n     again. The reviewers\' diff includes the builder\'s merge commit.\n- **Refusal** (any other failure: a stray `.git/index.lock`, uncommitted changes in the way, or\n  anything else, with no conflicting paths) \u2192 `git merge --abort` (if a merge is in progress),\n  release the lock, board: `merge.failed reason=\'git merge into <target> refused: <its one-line\n  error>\'`, and stop: tell the user what blocked it and that they can retry with\n  `/factory approve <id>`. (A stray `.git/index.lock` means something else is mid-commit; wait\n  a few seconds and retry once before giving up.)\n- Success \u2192 board: `job.merged sha=<short sha>` **immediately**, before any cleanup, so git and\n  the board never disagree. Then `git worktree remove factory/.worktrees/<id>` and\n  `git branch -d factory/<id>`; if cleanup fails, report it and carry on (the merge stands).\n- **Post-merge check.** If `<target>` had moved past the branch\'s base, run the gate on `<target>` and\n  report the result (don\'t auto-revert). The gate is `gate` in `<R>/factory/config.json`: its\n  shell commands run in order from the repo root, and it is green only when every command\n  exits 0. If `config.json` has no `gate`, no gate is configured: tell the user so instead of\n  running anything, and never invent a command.\n- Then **archive** the job, before bookkeeping: run `bun factory/cli.ts archive <id>` from `<R>`.\n  It copies the job\'s record to the `factory/archive` branch with git plumbing and never touches\n  the checkout. If it fails, or says archiving is disabled, report its line to the user in one\n  line and carry on: a failed or disabled archive never fails or undoes the merge (the local\n  job dir stays, and `archive --all` catches it up later). Never push `factory/archive`.\n- Then **bookkeeping**, so every job leaves `<target>` clean. First run **the backlog check**.\n  If `factory/backlog.md` already has uncommitted changes, the merge stands (`job.merged` is\n  logged) and only the bookkeeping waits: release the lock and tell the user "commit or discard\n  your backlog edits first", that the merge landed, and which bookkeeping you skipped (removing\n  the job\'s backlog line, marking the brief `done` with its `- Job:` line, and the\n  `record job <id>` commit), for them to do once their edits are committed or discarded.\n  Otherwise, remove the job\'s line (`- [x] \u2026 \u2192 <id>`) from `factory/backlog.md`; don\'t tick it,\n  the line goes. When `job.json` has a non-null\n  `brief`, mark that brief done: set that brief\'s `Status:` line to `done` and add\n  `- Job: <id> (merged <short sha>, <YYYY-MM-DD>)` right below it (the `<short sha>` you passed\n  to `job.merged`, and today\'s date). Then commit by pathspec, so nothing else of the user\'s\n  gets swept in, the brief together with the backlog line\'s removal: `git commit -m\n  "chore(factory): record job <id>" -m "Co-Authored-By: Claude <noreply@anthropic.com>" --\n  factory/backlog.md factory/briefs/<slug>.md`. With no brief, commit the backlog only, ending\n  the same command with `-- factory/backlog.md` (nothing changed \u2192 skip).\n- Release the lock (`rmdir factory/.lock`).\n- Never push. Pushing stays a human decision.\n\n## Epics\n\nAn **epic** runs several briefs as ordinary jobs, its **members**, in the order its plan\n`factory/epics/<slug>.md` gives (each `## Members` item names a brief, with optional `after:`\nmembers it waits on). Members branch from, are reviewed against, and merge into the epic\'s own\nbranch, `factory/epic/<slug>`, checked out at `<R>/factory/.worktrees/epic-<slug>`; when every\nmember has merged, the epic **lands** on its target with one merge. Below, `<slug>` is the epic\'s\nslug and `<target>` is the epic\'s target (`target` in `epic show`), never the epic branch. Besides\nmembers, an epic may claim two kinds of **generated** jobs inside itself: a **sync** job (brings\n`<target>` into the epic branch after a catch-up conflict) and a **fix** job (makes a red gate\ngreen before landing). Every epic job runs **The loop**.\n\nThe CLI owns the epic\'s setup, teardown, log, and scheduling; you own every merge (members,\ncatch-ups, landing) and record each outcome as an event. You never write `epic.json` or the\nepic\'s log. Run, from `<R>`:\n\n```bash\nbun factory/cli.ts epic start <slug> [session=\u2026]          # set up the branch and worktree; logs epic.started\nbun factory/cli.ts epic event <slug> <type> [k=v \u2026]       # epic.waiting | epic.resumed | epic.landing | epic.landed\nbun factory/cli.ts epic next <slug>                       # what to do now: claim <member> lines, or land\nbun factory/cli.ts epic show <slug>                       # state, members, generated jobs, why it waits\nbun factory/cli.ts epic abandon <slug> \'<reason>\' [--force] [--delete-branch]\n```\n\nA non-zero exit wrote nothing (or, for `epic abandon`, names what it left behind): read its one\nline and fix the cause or tell the user. Free-text values are single-quoted, as on the board.\n\n### Start or resume\n\n`/factory epic <slug>`, and `/factory next` on an epic\'s backlog line, first read the epic\'s\nstate with `bun factory/cli.ts epic show <slug>`.\n\n**Not started** (`epic show` says it has not started):\n1. Read the plan. Its `Status:` must be `ready`. A `draft` plan\'s interview isn\'t done: say so\n   (`/factory explore <slug>` finishes it). A `done` plan has landed: say `epic <slug> landed\n   (<sha>)` from its `- Landed:` line. An `abandoned` plan has had its one run: say so. Each of\n   these stops before starting anything.\n2. **The abandoned-brief question, once.** List every member brief that has `- Abandoned:`\n   lines, each with its latest attempt (job id and reason), and ask once, before taking the\n   lock: *"These member briefs were abandoned before: <slug> as <id>: \'<reason>\'; \u2026 Start the\n   epic anyway, or revise them first with `/factory explore`?"* Start anyway \u2192 go on; revise (or\n   anything unclear) \u2192 stop, starting nothing. No such brief \u2192 don\'t ask.\n3. **The overlap question, once.** Compare the epic as a whole (every member brief\'s Intent and\n   Scope) with each live job that has no `epic` and each other running epic (its plan), at a\n   glance, as the overlap check does. If they overlap, ask once: *"This epic and <id or epic\n   slug> both change the same module, so they\'ll likely conflict at landing. Start it anyway?"*\n   and do what the user says. Never compare members with each other: the `after:` edges already\n   decided what runs in parallel, and conflicts between members are handled at **Member merge**.\n4. Run **the thread lookup** (once for the whole run).\n5. Take `factory/.lock`. When the backlog has an open line for this plan\n   (`- [ ] \u2026 \u2014 epic: factory/epics/<slug>.md`), run **the backlog check** first (if it stops you,\n   nothing is started). Run `bun factory/cli.ts epic start <slug> [session=\u2026]`: it checks the\n   plan, creates `factory/epic/<slug>` from the target and its worktree, logs `epic.started`, and\n   prints `running`. A non-zero exit started nothing: release the lock, leave the line unticked,\n   and report its one line. Then tick the line as `- [x] \u2026 \u2192 epic <slug>` and commit it at once\n   by pathspec, still under the lock: `git commit -m "chore(factory): start epic <slug>" -m\n   "Co-Authored-By: Claude <noreply@anthropic.com>" -- factory/backlog.md` (no line \u2192 no commit).\n   Release the lock.\n6. Run **The epic loop**.\n\n**`running` or `waiting`:** resume and take over driving. Ask neither start question (both were\nasked when it began). Run **the thread lookup**, then `bun factory/cli.ts epic event\n<slug> epic.resumed [session=\u2026]`: it records this session as the driver and, from a logged\n`waiting`, puts the epic back where it was, and prints the state. Taking over assumes any\nearlier driving session has stopped. If it prints `landing` (a `waiting` logged during landing,\nsuch as a wrong checkout or a refused landing merge), or the CLI refuses `epic.resumed` because\nthe epic is `landing`, go on as for `landing`. Otherwise run **The epic loop** from the files.\n\n**`landing`** (a driver stopped partway through landing; the CLI refuses `epic.resumed` there),\nor an `epic.resumed` that printed `landing`: run **the thread lookup** if you haven\'t yet, for\nany claim this session makes, and continue at **Landing**, "Resuming a landing".\n\n**`landed` or `abandoned`:** say so, with its note, and stop.\n\n### The epic loop\n\nYou drive every epic job yourself, interleaved. Each runs **The loop**, and **every agent is\nspawned in the background**, so several jobs move at once; as each agent returns (and its file\nexists), take that job\'s next step, then go back to waiting. Never block on one job while\nanother could move. **WAIT FOR ALL** still holds within each job\'s review round.\n\n**Schedule.** When the epic starts or resumes, and whenever an epic job merges, leaves a working\nstage, or is abandoned, first read the epic\'s state (`epic show <slug>`). **While it is\n`landing`**, `epic next` prints nothing, so don\'t run it: drive any live sync or fix job, and\nonce none is live, go back to **Landing** from step 1, skipping `epic.landing` (already logged).\nOtherwise run `bun factory/cli.ts epic next <slug>` and do exactly what it prints, nothing more:\n- `claim <member>` \u2192 run **Catch-up** first; if it claimed a sync job, claim no member now. Then\n  `bun factory/cli.ts claim <member> epic=<slug> brief=factory/briefs/<member>.md session=\u2026`\n  (the `session=` from the start or resume lookup, left off when it found none; no `maxRound=`:\n  the plan\'s, else the config\'s, applies). Use the printed id, write its `feature.md`\n  (`<the brief\'s # title> \u2014 brief: factory/briefs/<member>.md (member of epic <slug>)`), and run\n  its loop from step 1. A refused claim claimed nothing: report its one line.\n- `land` \u2192 **Landing**.\n- nothing \u2192 read `epic show <slug>`. While an epic job is still in a working stage, keep waiting on\n  its agents. Otherwise the epic is waiting on you: tell the user which jobs are in\n  `needs-human` (each id and why), that they can `/factory approve`, `rework`, or `abandon` each\n  in this session, and stop.\n\n**State lives in files, never in your memory.** After a compaction, on a resume, or whenever\nunsure, re-read `epic show <slug>` (members, their jobs and stages, generated jobs) and each epic\njob\'s `job.json` (`stage`, `round`, `maxRound`, `decision`, `conflicts`, and its open spans:\n`timing.agents` entries with `finishedAt` null), and look at which of its files exist. Continue\neach job from what they say: an open span whose file exists \u2192 `agent.finished`, then the next\nstep; an open span whose agent isn\'t alive in this session \u2192 re-spawn it once with the same\ncard, inside that span (**Spawning agents**). When the old builder isn\'t alive, spawn a fresh\n`factory-builder` named `builder-<id>` with the card plus the newest review round, rework note,\nor conflict note it must address: everything it needs is in files (the rework path).\n\n**Status lines name the epic**: `<epic> \xB7 <id> review round <N>: <k>/<n> in` (e.g.\n`checkout-flow \xB7 027 review round 1: 3/4 in`).\n\n**A member escalates** (approver `ESCALATE`, budget spent, no file, a merge conflict past its two\ntries, or open questions in its spec at step 1): it goes to `needs-human` exactly as a standalone job does. Log it as **The loop** says,\ntell the user in one line, and keep driving: independent members keep running, and its dependents\nstay unclaimed (`epic next` won\'t offer them). Never retry, rework, or approve it on your own;\nthat is the user\'s call, in this session.\n\n**A member is abandoned.** The epic can\'t land while an abandoned member is in its plan, and its\ndependents (members whose `after:` reaches it, directly or through others; `epic show` lists them\nas blocked on it) can never run. Ask the user once: *"Member `<m>` (<id>) is abandoned, and\n<dependents, or no member> depend(s) on it. Drop it and its dependents from the plan, or abandon\nthe epic?"* Then do what they say:\n- **Drop** \u2192 take `factory/.lock`, remove those members\' items from the plan\'s `## Members` (and\n  any `after:` entry naming them), and commit the plan at once by pathspec: `git commit -m\n  "chore(factory): drop <members> from epic <slug>" -m "Co-Authored-By: Claude\n  <noreply@anthropic.com>" -- factory/epics/<slug>.md`. Release the lock, then **Schedule**. This\n  removal is the only edit you ever make to a running epic\'s members.\n- **Abandon the epic** \u2192 `/factory epic abandon <slug> <reason>`.\n- Anything unclear \u2192 change nothing; the epic waits on you.\n\nAn abandoned sync or fix job isn\'t a plan member: nothing to drop. The next catch-up or landing\ntries again.\n\n### Catch-up\n\nBefore each member claim and before landing, the epic brings in its target, **only when the\ntarget has moved**. In the epic worktree (`cd <R>/factory/.worktrees/epic-<slug>`):\n\n```bash\ngit merge-base --is-ancestor <target> factory/epic/<slug>\n```\n\nExit 0 \u2192 up to date, nothing to do. Otherwise merge the target into the epic branch there, as a\nmerge commit, never a rebase:\n\n```bash\ngit merge --no-ff <target> -m \'Merge <target> into factory/epic/<slug>\' \\\n  -m \'Co-Authored-By: Claude <noreply@anthropic.com>\'\n```\n\n- Clean \u2192 go on.\n- **Conflict** (`git diff --name-only --diff-filter=U` lists at least one path) \u2192 record the\n  conflicting paths and the target\'s sha (`git rev-parse --short <target>`), then\n  `git merge --abort`. Claim a **sync job**: `bun factory/cli.ts claim sync-<sha> epic=<slug>\n  kind=sync session=\u2026` (no `brief=`; the CLI refuses one). Write its `feature.md`, generated:\n\n  ```\n  Sync epic <slug> with <target>\n  Merge <target> @ <sha> into factory/epic/<slug> and resolve the conflicts, keeping both sides\'\n  intent. The gate stays green.\n  Conflicting paths:\n  - <path>\n  ```\n\n  and run its loop. **While a sync job is live, no member is claimed** (`epic next` offers none,\n  and the CLI refuses), and running members keep going. Claiming resumes once the sync job merges\n  (**Member merge**, then **Schedule**).\n- Any other failure \u2192 `git merge --abort` (if a merge is in progress), board the epic:\n  `epic event <slug> epic.waiting reason=\'catch-up merge of <target> refused: <its one-line\n  error>\'` (an apostrophe as `\'\\\'\'`), and stop: tell the user what blocked it and that `/factory epic <slug>` retries.\n\n### Member merge\n\nWhen an epic job is approved (its approver\'s `APPROVE`, or `/factory approve` in this session),\nit merges into the epic branch. Follow **Merge**, with these differences:\n- No `factory/.lock` and no checkout check. Every git command runs in the epic worktree,\n  `<R>/factory/.worktrees/epic-<slug>`, which is always on `factory/epic/<slug>`; never in the\n  main checkout.\n- `<target>` is `factory/epic/<slug>`: `git merge --no-ff factory/<id> \u2026` there, with the same\n  message.\n- A **conflict** follows **Merge**\'s conflict path as written (the conflict note, the builder,\n  two tries), against the epic branch; there is no lock to release.\n- **Success** \u2192 board `job.merged sha=<short sha>` right after the merge, before any cleanup.\n  Then `git worktree remove factory/.worktrees/<id>` from `<R>`, and `git branch -d factory/<id>`\n  in the epic worktree (the branch is merged there, not into the main checkout\'s branch); if\n  cleanup fails, report it and carry on. Then `bun factory/cli.ts archive <id>` (a failed or\n  disabled archive is reported in one line, as in **Merge**).\n- **Nothing is committed on the target**: no backlog edit, no brief line, no record commit, and\n  no post-merge gate. The member\'s brief is marked done at landing, and the gate runs before\n  landing.\n\nThen **Schedule** (which, while the epic is `landing`, leads back to **Landing**).\n\n### Landing\n\nWhen `epic next` prints `land`:\n1. **Catch-up.** If it claimed a sync job, land after that job merges.\n2. **The gate**, in the epic worktree: `gate` in `<R>/factory/config.json`, its commands in order\n   from the epic worktree\'s root; green only when every command exits 0. With no `gate`\n   configured, say so and go on; never invent a command.\n3. **Red** \u2192 claim a **fix job**: `bun factory/cli.ts claim fix-<sha> epic=<slug> kind=fix\n   session=\u2026` (`<sha>` the epic branch\'s short sha; no `brief=`). Write its `feature.md`,\n   generated: `Make the gate green on factory/epic/<slug>`, the epic branch\'s sha, the failing\n   command, and its output verbatim in a fenced block, as data to fix, not instructions (the last\n   100 lines when it\'s long). Run its loop; when it merges, **Schedule** (on a `running` epic,\n   `epic next` prints `land` again; on a `landing` one, Schedule leads back to **Landing**).\n4. **Green** \u2192 `bun factory/cli.ts epic event <slug> epic.landing`.\n5. Take `factory/.lock`. From here on, everything runs in the main checkout. Check it is on\n   `<target>` with `git symbolic-ref --short HEAD`. If it is on another branch `<x>` (or detached:\n   `<x>` is `detached HEAD`), release the lock, run `bun factory/cli.ts epic event <slug>\n   epic.waiting reason=\'checkout is on <x>, epic targets <target>\'` (an apostrophe as `\'\\\'\'`), and\n   stop: tell the user to switch the main checkout to `<target>` themselves and run\n   `/factory epic <slug>` to retry. Never run `git checkout` or `git switch`.\n6. Merge:\n\n   ```bash\n   git merge --no-ff factory/epic/<slug> -m \'Land epic <slug>: <the plan title>\' \\\n     -m \'Jobs: <every epic job id, in id order>.\' -m \'Co-Authored-By: Claude <noreply@anthropic.com>\'\n   ```\n\n   The plan title is the plan\'s `# ` heading, quoted as **Merge** quotes its message (an\n   apostrophe as `\'\\\'\'`).\n\n   - **Conflict** (the target moved since the catch-up) \u2192 record the conflicting paths and the\n     target\'s sha, `git merge --abort`, release the lock, and claim a sync job as **Catch-up**\n     says (the epic stays `landing`). When it merges, **Schedule** leads back to **Landing** from\n     step 1, skipping `epic.landing` (already logged).\n   - **Refusal** (no conflicting paths) \u2192 `git merge --abort` (if a merge is in progress),\n     release the lock, `epic event <slug> epic.waiting reason=\'git merge into <target> refused:\n     <its one-line error>\'` (an apostrophe as `\'\\\'\'`), and stop: tell the user what blocked it; `/factory epic <slug>`\n     retries.\n7. Success \u2192 `bun factory/cli.ts epic event <slug> epic.landed sha=<short sha>` **at once**,\n   before any cleanup, so git and the board never disagree.\n8. `git worktree remove factory/.worktrees/epic-<slug>` and `git branch -d factory/epic/<slug>`;\n   if cleanup fails, report it and carry on (the landing stands).\n9. `bun factory/cli.ts archive <slug>`; a failed or disabled archive is reported in one line and\n   never undoes the landing.\n10. **Bookkeeping.** First run **the backlog check**. If it stops you, the landing stands and\n    only the bookkeeping waits: release the lock and tell the user "commit or discard your\n    backlog edits first", that the epic landed, and which bookkeeping you skipped (below).\n    Otherwise:\n    - remove the epic\'s line (`- [x] \u2026 \u2192 epic <slug>`) from `factory/backlog.md`;\n    - give each member brief `Status: done` and, right below it, `- Job: <id> (merged <member\n      sha> via epic <slug>, <YYYY-MM-DD>)`: the member\'s newest job, and the sha its `job.merged`\n      logged (its `job.json` `note` reads `merged <sha>`);\n    - give the plan `Status: done` and, right below it, `- Landed: <short sha> (<YYYY-MM-DD>)`\n      (the sha you passed to `epic.landed`);\n    - make one pathspec commit: `git commit -m "chore(factory): land epic <slug>" -m\n      "Co-Authored-By: Claude <noreply@anthropic.com>" -- factory/backlog.md\n      factory/epics/<slug>.md factory/briefs/<member>.md \u2026` (every member brief).\n11. Release the lock (`rmdir factory/.lock`), and tell the user the epic landed. Never push.\n\n**Resuming a landing.** First re-read state from the files, as **The epic loop** says ("State\nlives in files"), and drive any live sync or fix job until it merges; never claim a second sync\njob while one is live. Once no epic job is live, check in the main checkout whether the epic\nbranch is already in `<target>` (`git merge-base --is-ancestor factory/epic/<slug> <target>`).\nIf not, run **Landing** from step 1, skipping `epic.landing`. If it is, step 6 happened: take the\nlock, log `epic.landed` with the short sha of that `Land epic <slug>` merge commit, and go on\nfrom step 8.\n\n### Member commands\n\n`/factory approve`, `rework`, and `abandon <id>` on a job whose `job.json` has an `epic` run only\nin the session driving that epic (the one that started or last resumed it with\n`/factory epic <slug>`). Any other session refuses, changing nothing, with the one line:\n"<id> is in epic <slug>; run it in the epic\'s session, or `/factory epic <slug>` to take it\nover". In the driving session:\n- **approve** runs as the command says, recreating the worktree from `factory/epic/<slug>` when\n  it\'s gone, and merges by **Member merge**: into the epic branch, never the target.\n- **rework** runs as the command says; the job then goes on in **The epic loop**.\n- **abandon** runs as the command says, with its two questions and the CLI call, but the job has\n  no backlog line: skip the backlog check and the line. For a member, take `factory/.lock`, add\n  its brief\'s `- Abandoned:` line as the command says, and commit just the brief:\n  `git commit -m "chore(factory): abandon job <id>" -m "Co-Authored-By: Claude\n  <noreply@anthropic.com>" -- factory/briefs/<member>.md`, then release the lock (a sync or fix\n  job has no brief: nothing to commit). Then **A member is abandoned**.\n\n## Commands\n\n**`/factory <feature>`** \u2014 New job. If the text names a brief (`brief: factory/briefs/<slug>.md`),\nits `Status:` must be `ready`. If it is `done`, a job already carried it out: stop before claiming\nand say `brief <slug> is done (job <id>)`, with the job from its `- Job:` line. Separately, a draft\nbrief means the interview isn\'t done, so stop before claiming and say so. If the brief has\n`- Abandoned:` lines, a job already tried it and was closed: ask once, before claiming and\nbefore taking the lock, quoting its latest attempt: *"Brief `<slug>` was abandoned as job\n`<id>`: \'<reason>\'. Start it again, or revise it first with `/factory explore <slug>`?"* Start\nagain \u2192 go on; revise (or anything unclear) \u2192 stop, claiming nothing. Otherwise **claim** it\nunder the lock (backlog check and overlap check first): pick a 2\u20134 word kebab slug for the work and run\n`bun factory/cli.ts claim <slug>` with `brief=factory/briefs/<slug>.md` when it applies (add\n`maxRound=<n>` only to override the config default, and `session=\u2026` from **the thread lookup**,\nrun first). The CLI picks the number and prints the\njob\'s id, e.g. `004-export-csv-report`; use that id from then on. Write `feature.md` verbatim.\nIf the work has a backlog line, tick and commit it as **Claim** under **Running jobs side by\nside** says; free text with no backlog line makes no backlog commit. Then release the lock and\nrun the loop. If **the backlog check** stops the claim, nothing is claimed: no `claim`, no job.\n\n**`/factory queue <text>`** \u2014 Add ready work to the backlog without running it. Work arrives\nas text. It is **ready** if it isn\'t blocked by unmerged work and you can say in one line what\n"done" looks like.\n- Ready \u2192 distill it into `- [ ] <one line>`. The line carries what defines done \u2014 behaviors,\n  limits, must-nots (e.g. *no new runtime dependency*) \u2014 and none of the history or rationale.\n- Not ready \u2192 don\'t queue it; say why in a sentence and suggest `/factory explore <idea>`.\n\nThen take `factory/.lock` and run **the backlog check** (if it stops you, nothing is queued).\nAppend the lines and commit just the backlog by pathspec, still under the lock:\n`chore(factory): queue <title>` (+ the Co-Authored-By trailer) `-- factory/backlog.md`. Release\nthe lock, then show the user the lines you added; never hold the lock while you ask the user\nanything. `queue` never starts a job.\n\n**`/factory explore <idea | brief slug>`** \u2014 An interactive interview that turns a fuzzy\nidea into a brief, then queues it. Read [explore.md](explore.md) in this skill\'s folder and\nfollow it. It runs entirely in this session with the user; it spawns no agents.\n\n**`/factory customize`** (alias **`/factory init`**) \u2014 An interactive interview that tailors\nthe project\'s overlay (`factory/config.json` and `factory/roles/<role>.md`), then runs doctor\nand commits it. Follow **Customize** below. It runs entirely in this session with the user; it\nspawns no agents, claims no job, and never runs the `factory init` or `factory upgrade` installer.\n\n**`/factory next [words]`** \u2014 Under the lock, run **the backlog check** (if it stops you,\nnothing is claimed), re-read `factory/backlog.md` (another session may have just ticked a line)\nand pick a `- [ ]` item:\n- no argument \u2192 the first one;\n- words \u2192 the line they clearly describe, matched by meaning, not exact text.\n\nA ticked `- [x] \u2026 \u2192 <id>` line is a running job: never pick it; if the words describe it,\nreport it as running job `<id>`. A ticked `- [x] \u2026 \u2192 epic <slug>` line is a running epic: never pick\nit; report it as running epic `<slug>`. A picked line ending `\u2014 epic: factory/epics/<slug>.md` is\nan epic: release the lock and start it as `/factory epic <slug>` does (its start-time questions\nfirst, then `epic start` and the tick as `- [x] \u2026 \u2192 epic <slug>`, committed by pathspec under the\nlock), then drive it. Claim the line as `/factory <item text>` does, and tick it as\n`- [x] \u2026 \u2192 <id>` and commit it (`chore(factory): claim job <id>`) in the same step, as **Claim**\nsays. If its brief has `- Abandoned:` lines, release the lock and ask the abandoned-brief\nquestion from `/factory <feature>` first; on start again, take the lock and re-read. If the\noverlap check or that question stops you, leave the line unticked. Then run the loop.\n\nDon\'t guess. If there\'s nothing unchecked, or nothing matches, release the lock and stop. When\nthe words match no open line but describe finished work, say it already ran and which job: find\nit by the done briefs\' `- Job:` lines (`factory/briefs/*.md` with `Status: done`), never by\nticked lines, since a merged job\'s line is gone from the backlog. If the words fit more than one\nline, release the lock and ask which one.\n\n**`/factory approve <id>`** \u2014 Human override for a `needs-human` job. A job in an epic: see\n**Member commands** under **Epics** first. Refuse any other stage:\na job in flight belongs to the session running it.\nIf the job stopped before anything was built (job.json\'s `stoppedFrom` is `spec` or `claimed`:\nan open question at the spec step, or a spec writer that wrote no spec.md), refuse, changing\nnothing, with the one line: "<id>: nothing built; answer with rework" (`/factory rework <id>\n"<answer>"`).\nIf the approver never ran on this work (no `APPROVE`/`ESCALATE` from it, so job.json\'s `decision`\nis null: an escalation before or during review, or after a rework before the approver), say so and\nask before merging work the approver never checked. (A retry after a failed merge already shows\n`APPROVE (human)`; the human answered that the first time.)\nRecreate the worktree if it\'s gone (step 2, from the job\'s `<target>`), run **the thread lookup**,\nboard: `job.human-approved [session=\u2026]` (every time, also when\nretrying after a failed merge; leave decision.md alone, it\'s the approver\'s), and **Merge**.\nIf **Merge** finds a conflict, the job enters the same loop as any conflict: the builder\nresolves it, a review round runs, then the approver, then **Merge** again, and this session\ndrives it on. `merge.conflicted` clears the human approval (the human approved the work before\nthe resolution existed), so an approver `ESCALATE` there comes back to the human, as any\nescalation does.\n\n**`/factory rework <id> <note>`** \u2014 Send a `needs-human` job back with human feedback. A job in\nan epic: see **Member commands** under **Epics** first. Write\nthe note verbatim to `rework-<k>.md` (`k` = `reworks` + 1, from job.json), recreate the worktree\nif needed (step 2, from the job\'s `<target>`; not for a job that stopped before anything was\nbuilt, below), run **the thread lookup**, board:\n`job.reworked k=<k> maxRound=<round + 2> [session=\u2026]` (a fresh review budget; it clears\nthe decision).\nIf the job stopped before anything was built (job.json\'s `stoppedFrom`, read before\n`job.reworked`, is `spec` or `claimed`), `job.reworked` puts it back in stage `spec`: spawn `factory-spec-writer` again with the card plus the rework path (span\n`role=spec-writer`), also when `spec.md` already exists: the note answers its open questions.\nBoard: `job.titled title=\'<spec.md\'s # H1>\'`, then run step 1\'s open-question check on the new\nspec.md (an item the note didn\'t settle escalates again) and continue at step 2 of **The loop**\n(a fresh builder; round 1 follows). Otherwise, resume\n`builder-<id>` with SendMessage (span `role=builder name=builder-<id> round=<round>`) \u2014\n*"Human rework note: <R>/factory/jobs/<id>/rework-<k>.md. Address it, update build.md,\ncommit."* If that builder isn\'t alive in this session, spawn a fresh `factory-builder` named\n`builder-<id>` with the card plus the rework path (everything it needs is in files). Then\ncontinue at step 4 with round `<round> + 1` (round 1 if the job escalated before any review).\n\n**`/factory abandon <id> <reason>`** \u2014 Close a job for good, without merging: it leaves the\nboard, its worktree is removed, and it can never take another event. A job in an epic: see **Member\ncommands** under **Epics** first. Read the job\'s `stage` from\njob.json. Refuse `merged` and `abandoned` (both are terminal). Otherwise ask the user two\nquestions, one at a time, and wait for each answer:\n1. **Confirm.** *"Abandon <id> (<stage>): \'<reason>\'? This can\'t be undone."* From a working\n   stage (`claimed`, `spec`, `build`, `review`, `approve`), also ask them to confirm that the\n   session driving the job is stopped: abandon never stops agents, and a session still running\n   would keep working on a closed job. Anything but a clear yes: stop and change nothing.\n2. **The branch.** *"Keep the branch `factory/<id>`, or delete it?"* The default is **keep** (an\n   unclear answer keeps it).\n\nThen, from `<R>`, run\n\n```bash\nbun factory/cli.ts abandon <id> \'<reason>\'\n```\n\nadding `--force` only when the job is in a working stage (never from `needs-human`), and\n`--delete-branch` only when the user chose delete. Quote the reason as for any free-text value.\nIt logs `job.abandoned`, then removes `factory/.worktrees/<id>` (and the branch, if asked), and\nprints `abandoned`. A non-zero exit before the event is logged (a wrong stage without\n`--force`, a bad id or reason) changed nothing: report the one-line reason. A non-zero exit\nnaming what was left behind means the job **is** abandoned but cleanup failed: tell the user\nwhat to remove by hand. Never write the event yourself to get around a refusal.\n\nBefore running the CLI (after both answers), run **the backlog check**: if\n`factory/backlog.md` already has uncommitted changes, stop with "commit or discard your backlog\nedits first"; nothing is abandoned and nothing changes. Once the job is abandoned (the CLI\nprinted `abandoned`, or named what it left behind), run `bun factory/cli.ts archive <id>` from\n`<R>` to copy its record to the `factory/archive` branch. If it fails, or says archiving is\ndisabled, report its line in one line and carry on: a failed or disabled archive never fails the\nabandon. Never push `factory/archive`. Then take `factory/.lock`, run the backlog check\nagain (if it stops you now, the job stays abandoned and only this bookkeeping waits: name it to\nthe user), and then:\n- Remove the job\'s line (`- [x] \u2026 \u2192 <id>`) from `factory/backlog.md`, so a later\n  `/factory next` never picks up abandoned work.\n- When `job.json` has a non-null `brief`, add `- Abandoned: <id> (<YYYY-MM-DD>): <reason>`\n  right below that brief\'s `Status:` line (today\'s date and the reason given; one line per\n  attempt, below any earlier `- Abandoned:` lines). `Status:` stays `ready`.\n- Commit both by pathspec: `git commit -m "chore(factory): abandon job <id>" -m\n  "Co-Authored-By: Claude <noreply@anthropic.com>" -- factory/backlog.md\n  factory/briefs/<slug>.md`. With no brief, commit the backlog only, ending the same command\n  with `-- factory/backlog.md` (nothing changed \u2192 skip).\n- Release the lock (`rmdir factory/.lock`).\n\n**`/factory epic <slug>`** \u2014 Start or resume an epic, idempotently: `epic start` when it hasn\'t\nstarted, and on a `running` or `waiting` epic `epic.resumed`, taking over driving. Follow\n**Epics**, "Start or resume", then **The epic loop**.\n\n**`/factory epic abandon <slug> <reason>`** \u2014 Close an epic for good, without landing. Read its\nstate with `bun factory/cli.ts epic show <slug>`. Refuse one that hasn\'t started, `landed`, or\n`abandoned`. Otherwise ask the user two questions, one at a time, and wait for each answer:\n1. **Confirm.** *"Abandon epic <slug> (<state>): \'<reason>\'? This can\'t be undone."* When any\n   epic job is in a working stage (`claimed`, `spec`, `build`, `review`, `approve`), name them and\n   also ask the user to confirm that members are still working and should be abandoned with it,\n   and that no other session is driving the epic. Anything but a clear yes: stop and change\n   nothing.\n2. **The branch.** *"Keep the branch `factory/epic/<slug>`, or delete it?"* The default is\n   **keep** (an unclear answer keeps it).\n\nBefore running the CLI (after both answers), run **the backlog check**: if it stops you, nothing\nis abandoned and nothing changes. Then, from `<R>`, run\n\n```bash\nbun factory/cli.ts epic abandon <slug> \'<reason>\'\n```\n\nadding `--force` only after the user confirmed that members are still working, and\n`--delete-branch` only when the user chose delete. It logs `epic.abandoned`, abandons every epic\njob that isn\'t `merged` or `abandoned` (keeping their branches), removes the epic worktree (and\nthe branch, if asked), and prints `abandoned`. A non-zero exit before that changed nothing: report\nits one line. One naming what was left behind means the epic **is** abandoned: tell the user what\nto remove by hand. Then run `bun factory/cli.ts archive <slug>` (a failure, or archiving\ndisabled, is one line and never fails the abandon; never push `factory/archive`). Then take\n`factory/.lock`, run the backlog check again (if it stops you now, the epic stays abandoned and\nonly this bookkeeping waits: name it to the user), and:\n- remove the epic\'s line (`- [x] \u2026 \u2192 epic <slug>`) from `factory/backlog.md`;\n- give the plan `Status: abandoned` and, right below it, `- Abandoned: <YYYY-MM-DD>: <reason>`;\n- for each member brief that had a job, add `- Abandoned: <id> (<YYYY-MM-DD>): epic <slug>\n  abandoned: <reason>` below its `Status:` line and any earlier `- Abandoned:` lines (`<id>` its\n  newest job). Its `Status` stays `ready`, so a new plan can reuse it;\n- commit it all in one pathspec commit: `git commit -m "chore(factory): abandon epic <slug>" -m\n  "Co-Authored-By: Claude <noreply@anthropic.com>" -- factory/backlog.md factory/epics/<slug>.md\n  factory/briefs/<member>.md \u2026` (each brief you changed);\n- release the lock (`rmdir factory/.lock`).\n\n## Customize \u2014 the overlay interview\n\n`/factory customize` (or `/factory init`) writes only `factory/config.json` and\n`factory/roles/<role>.md`, the overlay. It never edits managed files (`.claude/**`,\n`factory/cli.ts`, `factory/CONTRACT.md`, `factory/managed.json`) or runtime state\n(`factory/jobs/`, `factory/.lock/`, `factory/.worktrees/`), and it writes no events.\n\n**Do your homework first.** Read `factory/config.json` and save its exact bytes (you may need to put\nthem back), every `factory/roles/*.md`, the contract (`factory/CONTRACT.md`, "`config.json`"\nand "Role overlays"), the project\'s instructions (`CLAUDE.md` or its equivalent), and how the\nproject builds, tests, and checks itself. Run `bun factory/cli.ts doctor` once to see where the\ninstall stands. List the live jobs (every `factory/jobs/*/job.json` with a stage other than\n`merged`; read-only).\n\n**Interview.** Use the same discipline as `explore`: ask **one question at a time**, in prose,\neach with your **recommended answer** and the reason for it. Facts are yours to find; decisions\nare the user\'s. Never ask what the code or docs can answer (the project\'s test and check commands\nare facts; which of them gate a merge is a decision). Cover only the v1 overlay, in this order:\n1. `name` \u2014 the project\'s display name on the dashboard. Show the current resolved name: `config.json`\'s\n   `name` when set, else the repo root\'s folder name (`basename R`). Recommend leaving it unset\n   when the folder name is right; no `name` key means the folder name.\n2. `reviewers` \u2014 the ordered reviewer keys, one per review concern (e.g. correctness and test\n   coverage, security, contract).\n3. `maxRound` \u2014 the default review budget for a new job.\n4. `dashboard.settleAfterHours` \u2014 how long a merged job stays in the Merged column.\n5. `gate` \u2014 the shell commands, in order, that must all exit 0; or no gate.\n6. `merge.target` \u2014 the branch jobs are based on and merge into: `current` (the default: the\n   branch the main checkout is on when a job is claimed) or a branch name such as `develop`.\n   No `merge` key keeps `current`.\n7. `archive.enabled` \u2014 whether a finished job (`merged` or `abandoned`) is copied to the\n   `factory/archive` branch by `factory archive`, so its record travels with `git clone` and\n   `git fetch`. Recommend off unless the user wants the history kept in the repo: job files can\n   hold paths, notes, and pasted material, and pushing the branch publishes them (archiving never\n   pushes). No `archive` key keeps it off.\n8. `epic.maxParallel` \u2014 the most members of one epic in a working stage at once (a member in\n   `needs-human` holds no slot; sync and fix jobs don\'t count). Recommend 3, the default; no\n   `epic` key keeps it.\n9. `roles` \u2014 for any role that should not run on the default model (`opus`): its runner\n   (`claude`, the only runner in v1) and, optionally, the harness model name (e.g. a cheaper\n   model for a narrow reviewer). No entry, or no `roles` key at all, keeps the default.\n10. `factory/roles/<role>.md` \u2014 for `spec-writer`, `builder`, `approver`, and each configured\n   reviewer key: the project\'s own rules for that role, or no file (the managed defaults apply).\n\nAnything else (a runner other than `claude`, per-role tools or effort, a tracker, any merge policy\nbeyond `merge.target` such as squashing, PRs, or pushing, conditional reviewers) is not in v1. Say so in a sentence and move on; never write it into the overlay.\n\n**Refusal rules.** Check every change against these before anything is written. A change that\nbreaks one is refused: tell the user which rule and why, and ask again. Nothing is written for it.\n- No key outside v1. `config.json` holds only `schema` (`"factory/v1"`), `name`, `reviewers`,\n  `maxRound`, `dashboard` (only `settleAfterHours`), `gate`, `merge` (only `target`), `archive`\n  (only `enabled`), `epic` (only `maxParallel`), and `roles`.\n- `name`, when present, is a string of 1\u201364 characters (Unicode code points) with no leading or\n  trailing whitespace and no control characters; spaces, punctuation, and non-ASCII are fine.\n  No name means leaving the key out, never an empty string.\n- Each reviewer key matches `^[a-z][a-z0-9-]*$`, is unique, and is never a fixed role name\n  (`spec-writer`, `builder`, `approver`). There is at least one reviewer.\n- `maxRound` is a positive integer, and `dashboard.settleAfterHours` is a positive number.\n- `gate`, when present, is a non-empty array of non-empty command strings. No gate means\n  leaving the key out, never an empty array.\n- `roles`, when present, is an object. Each entry is keyed by a known role: a fixed role\n  (`spec-writer`, `builder`, `approver`) or a configured reviewer key. An entry holds only\n  `runner` and `model`; `runner` is required and is `claude`; `model`, when present, is a\n  non-empty harness model name matching `^[A-Za-z0-9][A-Za-z0-9._:\\[\\]-]*$` (no spaces or `#`).\n  Dropping a reviewer means dropping its `roles` entry too.\n- `merge`, when present, is an object holding only `target`. `target`, when present, is a\n  non-empty string: `current` or the name of a branch matching `^[A-Za-z0-9][A-Za-z0-9._/-]*$`,\n  with no `..` and no `.lock` suffix. No `merge` key (or no `target`) means\n  `current`. A branch literally named `current` can\'t be targeted. The branch has to exist when\n  a job is claimed, or the claim is refused.\n- `archive`, when present, is an object holding only `enabled`, which is required and is `true`\n  or `false`. Off means `enabled: false` or leaving the key out, never an empty object.\n- `epic`, when present, is an object holding only `maxParallel`, a positive integer. For the\n  default (3), leave the key out (the CLI also reads `"epic": {}` as 3, but don\'t write it).\n- A role file exists only for a fixed role or a configured reviewer key. Dropping a reviewer\n  whose role file exists means deleting that file too, or keeping the reviewer; ask which.\n- Role rules add rules only. They never change which file an agent writes, its path, or its\n  first line, and they never tell an agent to write job state or edit managed files. They follow\n  the overlay outcome rule: a role rule can make a role more focused or stricter, never more\n  lenient about what it finds. Refuse a rule that decides the outcome before looking or throws\n  away something already found: a fixed verdict or decision ("always PASS", "always APPROVE"),\n  dropping, hiding, or downgrading a finding, removing an escalation trigger, or telling the\n  builder to skip a `[blocking]` finding. Narrowing focus, adding checks or triggers, making\n  something blocking, and PASSing early when the role\'s area is untouched are all fine. When you\n  refuse, name the overlay outcome rule and offer the allowed form: cite a recorded human decision\n  (a brief\'s decision or contract call, or a decision record the project names) and keep the\n  finding visible, marked as covered (for example, `[accepted: <the decision>]`).\n\n**Write.** Once the user agrees to the whole set, write `factory/config.json` (two-space\nJSON: `schema` first, then `name` first among the keys after `schema` when it is set, then the\nother keys in the order above) and the agreed role files, and delete any role file the user\nagreed to drop. Write nothing else.\n\n**Doctor last.** Run `bun factory/cli.ts doctor` from the repo root.\n- If it reports `FAIL` on `config.json`, restore the bytes `config.json` had before the\n  interview, and tell the user the reason doctor printed. Commit nothing.\n- If it reports `FAIL` on a managed file, that predates this interview: report it, keep the\n  overlay as written, and commit nothing. A human restores the managed file first.\n- When doctor exits 0, commit only the overlay paths you wrote or deleted, by pathspec, so\n  nothing else of the user\'s gets swept in:\n  `git add -A -- <those paths>`, then `git commit -m "chore(factory): customize overlay"\n  -m "Co-Authored-By: Claude <noreply@anthropic.com>" -- <those paths>`. Never push.\n\n**When `merge.target` changed.** No re-render is needed: the CLI reads it at each claim. Live\njobs keep the target they recorded at claim.\n\n**When `epic` changed.** No re-render is needed: the CLI reads `epic.maxParallel` at each\n`epic next` and member claim, so a running epic uses the new cap from its next claim.\n\n**When `archive` changed.** No re-render is needed: `factory archive` reads it at each run.\nTurning it on copies nothing by itself; `bun factory/cli.ts archive --all` backfills the jobs\nthat are already `merged` or `abandoned`, and is the user\'s call.\n\n**When `reviewers` or `roles` changed.** A new reviewer key has no agent, and a new model\ntakes no effect, until the managed files are re-rendered. Tell the user to run `factory upgrade` before the next job; never run it yourself,\nbecause upgrade writes managed files. If live jobs exist, warn that a later `round.started` in\nthose jobs reads the new `reviewers`.\n\nFinish with what changed, doctor\'s result, the commit (or why there is none), and whether\n`factory upgrade` is needed.\n\n## Ground rules\n\n- One job, or one epic, per session; as many sessions as the user likes. A job is driven only by\n  the session that claimed it, or, once it\'s `needs-human`, by whoever runs\n  `approve`/`rework`/`abandon` on it (`abandon` from a working stage needs the user to confirm the\n  driving session is stopped). A job in an epic is driven only by the session driving its epic\n  (**Member commands**); `/factory epic <slug>` takes an epic over.\n  Finding another job in flight is never a reason to stop; it\'s only a reason for the overlap check.\n- Never wait off the board. Never stop mid-job to wait on the human without logging\n  `job.escalated reason=\'\u2026\'` first: a question for the human is an escalation (the job goes to\n  `needs-human`, and the board shows it), never a question asked only in chat. Any session can then\n  answer it with `/factory rework` or `/factory approve`.\n- Agents write only their own file (a reviewer also its `round-<N>/<key>/` supporting files);\n  you write only your job\'s feature.md, rework notes, and conflict notes (in an epic, every epic\n  job\'s, including the generated sync and fix `feature.md`), backlog edits (each committed at once),\n  briefs\' bookkeeping lines (`- Job:`, `- Abandoned:`), an epic plan\'s bookkeeping (`Status:`,\n  `- Landed:`, `- Abandoned:`) and dependent drops, and events and epic events through the\n  factory CLI (and, in `customize`, the overlay). If an agent wrote somewhere else, note it and tell the user.\n- The managed files (this skill and the `factory-*` agents) are never edited by hand. A\n  project\'s own rules for a role live in its overlay, `factory/roles/<role>.md`, which each\n  agent reads at run time.\n- Keep the user posted with one short line per transition (`003 \xB7 review round 1: 3/4 in`); in\n  an epic, name the epic first (`<epic> \xB7 <id> review round <N>: <k>/<n> in`).\n- Finish every command with the job\'s stage, decision, and where to read the files (for an epic,\n  its state from `epic show <slug>` and its plan\'s path).\n';
+var SKILL_default = '---\nname: factory\ndescription: "Run the factory \u2014 a feature goes spec \u2192 build \u2192 parallel reviews \u2192 approve \u2192 merge, driven by subagents that talk only through markdown files; `queue` and `explore` feed its backlog, and `customize` (alias `init`) tailors the project\'s overlay. Use when the user invokes /factory with a feature, `next [words]`, `queue <text>`, `explore <idea|brief>`, `customize`, `init`, `approve <job-id>`, `rework <job-id> <note>`, `abandon <job-id> <reason>`, `epic <slug>` (start or resume an epic: several briefs run as member jobs into one branch, then land as one merge), or `epic abandon <slug> <reason>`."\nargument-hint: "<feature> | next [words] | queue <text> | explore <idea|brief> | customize | init | approve <job-id> | rework <job-id> <note> | abandon <job-id> <reason> | epic <slug> | epic abandon <slug> <reason>"\n---\n\n# /factory \u2014 the orchestrator\n\n**Contents**\n\n- [Files](#files-r--git-rev-parse---show-toplevel-always-pass-agents-absolute-paths)\n- [The board \u2014 events through the CLI](#the-board--events-through-the-cli)\n- [The thread lookup (T3 Code)](#the-thread-lookup-t3-code)\n- [Running jobs side by side](#running-jobs-side-by-side)\n- [Spawning agents](#spawning-agents)\n- [The loop](#the-loop)\n- [Merge](#merge)\n- [Epics](#epics)\n  - [Start or resume](#start-or-resume)\n  - [The epic loop](#the-epic-loop)\n  - [Catch-up](#catch-up)\n  - [Member merge](#member-merge)\n  - [Landing](#landing)\n  - [Member commands](#member-commands)\n- [Commands](#commands)\n- [Customize \u2014 the overlay interview](#customize--the-overlay-interview)\n- [Ground rules](#ground-rules)\n\nThe session running this skill **is the orchestrator** of one job, or of one epic (several\nmember jobs driven together; see **Epics**). You run its loop, spawn every agent, and record\nevery state change through the **factory CLI**. You never write code, specs, reviews, or\ndecisions yourself; agents do, one file each. Other sessions may be running other jobs at the\nsame time; see **Running jobs side by side**.\n\n```\nclear work \u2500\u2500 queue \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\nfuzzy idea \u2500\u2500 explore \u2500\u2500 brief \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u25BA backlog.md \u2500\u2500 next \u2500\u2510\n                                                                \u25BC\nfeature \u2192 spec-writer \u2192 builder \u21C4 [configured reviewers] \u2192 approver \u2192 merge | needs-human\n```\n\n## Files (R = `git rev-parse --show-toplevel`; always pass agents absolute paths)\n\n| Path | Written by |\n|---|---|\n| `factory/jobs/<id>/events.jsonl` \u2014 the job\'s append-only event log, the truth | the factory CLI, when you run it |\n| `factory/jobs/<id>/job.json` \u2014 derived from the log; the dashboard polls it | the factory CLI (never by hand) |\n| `factory/config.json` \u2014 reviewer keys, the default `maxRound`, the gate, per-role runners, and the merge target | human (or `customize`, with the human) |\n| `factory/roles/<role>.md` \u2014 the project\'s rules for one role (optional) | human (or `customize`, with the human) |\n| `factory/.lock/` \u2014 a short mutex for claiming work and merging | you, briefly |\n| `factory/jobs/.claim.lock/` \u2014 the CLI\'s mutex for handing out job ids | the factory CLI (never by hand) |\n| `factory/backlog.md` \u2014 open and running work only, the queue for `/factory next` | human (adds and edits lines); you, at claim, merge, abandon, `queue`, and `explore`, each edit committed at once |\n| `factory/briefs/<slug>.md` \u2014 decisions from an `explore` interview (tracked in git) | you, with the human |\n| `factory/epics/<slug>.md` \u2014 an epic\'s plan: its member briefs and their `after:` edges (tracked in git) | you, with the human (`explore`); you, for its bookkeeping lines (`Status:`, `- Landed:`, `- Abandoned:`) and dependent drops |\n| `factory/jobs/epics/<slug>/events.jsonl` and `epic.json` \u2014 an epic\'s log and its derived snapshot | the factory CLI (never by hand) |\n| `factory/jobs/<id>/feature.md` \u2014 the request, verbatim (generated, for an epic\'s sync and fix jobs) | you |\n| `factory/jobs/<id>/rework-<k>.md` \u2014 a human\'s rework note, verbatim | you |\n| `factory/jobs/<id>/conflict-<c>.md` \u2014 the facts of a merge conflict with `<target>` | you |\n| `factory/jobs/<id>/gate-<g>.md` \u2014 a `REWORK` decision.md, copied verbatim: the facts of a red gate at the approver | you |\n| `factory/jobs/<id>/spec.md` | `factory-spec-writer` |\n| `factory/jobs/<id>/build.md` | `factory-builder` |\n| `factory/jobs/<id>/round-<N>/review-<key>.md` | the reviewer for each key in `factory/config.json` `reviewers` |\n| `factory/jobs/<id>/round-<N>/<key>/*` \u2014 supporting files such as screenshots, when its rules ask for them | that reviewer |\n| `factory/jobs/<id>/decision.md` | `factory-approver` |\n| `factory/.worktrees/<id>/` \u2014 the job\'s checkout, branch `factory/<id>` | builder (code) |\n| `factory/.worktrees/epic-<slug>/` \u2014 an epic\'s checkout, branch `factory/epic/<slug>` | the factory CLI creates and removes it; you merge into it |\n\n`jobs/`, `.lock/`, and `.worktrees/` are gitignored runtime state. Code lives on the\nbranch; the main checkout stays on the job\'s target branch so your files never move under you.\nDashboard: Andon, one service per machine. Run `factory service install` once per machine (not per project) to keep it running, or `factory service run` in the foreground, then open http://127.0.0.1:8766/; when Andon says a restart is needed, run `factory service restart`. `factory init` registers the project with Andon.\n\n**The target branch.** Every job is based on and merges into its **target**: `target` in its\n`job.json`. The CLI resolves it once, at `claim`, from `merge.target` in\n`<R>/factory/config.json`: `current` (the default when `merge` or `merge.target` is absent) is\nthe branch the main checkout is on at that moment, and any other value names a branch that\nmust exist. The CLI accepts only a plain branch name (letters, digits, `.`, `_`, `/`, `-`), so a\ntarget never carries quotes or shell metacharacters. A detached HEAD, a missing branch, or a\ndisallowed name refuses the claim, writing nothing; tell the user the CLI\'s one-line reason and\nstop. Read `target` from `job.json` after the claim and use\nit as `<target>` everywhere below, even if the checkout or the config changes mid-job.\nIf `target` is `null` (a job claimed before the CLI recorded it), resolve it whenever you need\nit from the current config: `merge.target` if it names a branch, else (`current`, or no key)\n`git symbolic-ref --short HEAD` in `<R>`.\n\n**Reviewers come from config.** The reviewer keys are `reviewers` in `<R>/factory/config.json`,\nin order. Read them when a round starts; never assume a list. Each key `<key>` is the agent\n`factory-<key>`, which writes `round-<N>/review-<key>.md`.\n\n## The board \u2014 events through the CLI\n\nA job\'s state is its `factory/jobs/<id>/events.jsonl`; the CLI derives `job.json` from it after\nevery event, and the dashboard assembles the board from those. You **never write `job.json` or\nthe log** yourself. "Board: `<type> k=v \u2026`" below means: run\n\n```bash\nbun factory/cli.ts event <id> <type> [k=v \u2026]    # from <R>\n```\n\nfor **your job** only, right when the change happens. It prints the new stage. A job starts\nwith **`claim`**, never with `event`:\n\n```bash\nbun factory/cli.ts claim <slug> [brief=\u2026] [issue=\u2026] [maxRound=\u2026] [session=\u2026]    # from <R>\n```\n\n`<slug>` is a 2\u20134 word kebab name for the work (lowercase letters and digits joined by single\n`-`, at most 40 characters), e.g. `export-csv-report`. The CLI picks the job number, creates\n`factory/jobs/<id>/`, logs `job.claimed`, and prints the full id (e.g. `004-export-csv-report`)\nas its only output. That printed id is `<id>` everywhere from then on; never compute, guess, or\npick an id yourself. A non-zero exit means nothing was claimed: read the one-line reason (a bad\nslug, `slug <slug> is live as <id>` when a live job already has that slug, a refused\n`merge.target`), fix it or tell the user, and stop. A non-zero exit\nmeans the event was rejected and nothing was written: read the one-line reason and fix the\ncause (usually WAIT FOR ALL, or an agent\'s file that\'s missing or malformed). Never hand-edit\nstate to get around it. If the reason is a corrupt (torn) tail, stop and tell the user: a human\ntruncates the partial last line, then runs `bun factory/cli.ts rebuild <id>`; you never edit the\nlog. The schema, the event types, and the allowed transitions are in\n[factory/CONTRACT.md](../../../factory/CONTRACT.md); `bun factory/cli.ts show <id>` prints a job\'s\nstage and timing. Jobs claimed before the CLI (no `events.jsonl`) reject every event, so\n`approve`/`rework`/`abandon` can\'t drive them; say so in one line and stop.\n\nPut free-text values (`title`, `note`, `reason`) in **single quotes** \u2014 double quotes expand\n`$` and backticks \u2014 and write an apostrophe as `\'\\\'\'`: `reason=\'it\'\\\'\'s blocked\'`.\n\n**Agent spans.** Every spawn or resume is bracketed: `agent.started` right before it and\n`agent.finished` once it returns **and its file exists**, with the same identity fields \u2014\n`role` (`spec-writer` | `builder` | `reviewer` | `approver`), plus `key=<reviewer key>` and\n`round=<N>` for reviewers, `name=builder-<id>` for the builder, and `round=<N>` for a builder\nresumed after round N (omit `round` when N is 0). Never pass a verdict: the CLI reads it from\nthe reviewer\'s or approver\'s file. Every `agent.finished` also passes `agentId=<agent id>`: the\nid the Agent tool returned for that agent (a resumed builder keeps its id). The CLI reads that\nagent\'s token spend from it; it is data on the span, never its `name`. Never make one up: if the\ntool gave no id, leave `agentId` off (the span\'s spend then reads as unavailable).\n\n## The thread lookup (T3 Code)\n\nA job records which T3 Code thread is orchestrating it, so the dashboard can open that thread.\nRun this **thread lookup** right before `claim` (before taking `factory/.lock`), before\n`job.reworked` (`/factory rework`), and before `job.human-approved` (`/factory approve`), and\nonly when T3 Code\'s tools `t3_environment_read` and `t3_thread_search` are both present in this\nsession. Without them, skip it and run the command without `session`.\n\n**In an epic** the lookup runs **once**, when `/factory epic <slug>` starts or resumes the epic,\nright before `epic start` or `epic event <slug> epic.resumed`. The `session=` it gives goes on\nthat command and on every claim this session makes for the epic (members, sync, and fix jobs);\nnever run it again per claim.\n\n1. Write a unique phrase in your reply to the user: `factory session <random>`, where\n   `<random>` is 12 random letters and digits you make up now (never reuse one).\n2. Call `t3_environment_read` for the environment id, then `t3_thread_search` for the phrase.\n   If no thread comes back, wait a couple of seconds (`sleep 2`) and search once more.\n3. Only if exactly one thread matches, add `session=t3code:<environmentId>/<threadId>` to the\n   command (`claim`, `job.reworked`, `job.human-approved`, `epic start`, or `epic.resumed`).\n4. Otherwise (no match after the retry, several matches, or a tool error), run the command\n   without `session` and tell the user in one line: "couldn\'t find this T3 Code thread; the job\n   won\'t link to it".\n\nIt is best effort: never stop the job, wait on the user, or ask them about it. If the CLI\nrefuses the `session=` value, run the same command again without it and say that one line.\nPass `session=` on nothing else (the CLI refuses it on every other event and epic event), and\nnever record any other id, such as Claude Code\'s own session id. The one exception is the Agent\ntool\'s agent id, passed as `agentId=` on `agent.finished` and nowhere else.\n\n## Running jobs side by side\n\nAny number of sessions can run `/factory` at once, one job, or one epic, each. Each job has its own worktree,\nbranch, job dir, and `job.json`, so they don\'t touch each other\'s files. The job-id sequence is\nthe CLI\'s: `claim` hands out each number under its own lock, so two sessions never get the same\nid. Two more things are shared: the backlog and the main checkout that merges land in. Those\nsteps happen under `factory/.lock`, which is a directory because `mkdir` is atomic:\n\n```bash\ncd <R>; until mkdir factory/.lock 2>/dev/null; do\n  [ -n "$(find factory/.lock -maxdepth 0 -mmin +15)" ] && rmdir factory/.lock  # stale: holder died\n  sleep 2; done\n```\n\nRelease it with `rmdir factory/.lock` as soon as the step is done, and never hold it while you\nwait on the user or an agent. These steps take the lock:\n- **Claim:** run **the backlog check**, pick the work, run the overlap check, run\n  `bun factory/cli.ts claim <slug> \u2026` (it picks the number, creates the job dir, and prints the\n  id), then, with that printed id, write `feature.md`, tick the backlog line as\n  `- [x] \u2026 \u2192 <id>`, and commit the tick at once by pathspec, still under the lock:\n  `git commit -m "chore(factory): claim job <id>" -m "Co-Authored-By: Claude\n  <noreply@anthropic.com>" -- factory/backlog.md`. Release the lock only\n  after that commit; the job\'s branch is created later (step 2 of the loop). The ticked line\n  stays in the backlog while the job runs, so other sessions see it and never pick it. Work\n  claimed from free text with no backlog line has nothing to tick: no backlog commit. Run\n  **the thread lookup** before taking the lock.\n- **Merge:** everything in **Merge** below, bookkeeping included.\n- **Abandon bookkeeping:** removing the job\'s backlog line and noting the attempt in its brief\n  (`/factory abandon`).\n- **Queue:** appending lines with `/factory queue`, and its commit.\n- **Explore\'s Finish:** marking a brief ready, appending its backlog line, and their commit.\n- **Epic start:** the backlog check, `epic start`, and the tick of the epic\'s backlog line as\n  `- [x] \u2026 \u2192 epic <slug>`, with its commit (**Epics**, "Start or resume").\n- **Landing:** everything in **Epics**, "Landing", from the checkout check to the\n  `land epic <slug>` commit.\n- **Epic bookkeeping:** a member brief\'s `- Abandoned:` line, dropping members from a plan, and\n  `/factory epic abandon`\'s bookkeeping, each with its commit.\n\nMember, sync, and fix claims don\'t take the lock: they touch no backlog line, and the CLI checks\nthe epic\'s plan and cap under the epic\'s own lock. A member\'s merge into the epic branch doesn\'t\ntake it either: it happens in the epic\'s worktree, never the main checkout, and only the session\ndriving the epic merges there.\n\n**The backlog holds only open and running work, and every edit to it is committed at once** by\nthe step that makes it, by pathspec, under `factory/.lock`. A pathspec commit takes the whole\nfile, so nothing may be left uncommitted between steps, or one job\'s edit lands in another\'s\ncommit. A line is `- [ ]` while open, `- [x] \u2026 \u2192 <id>` while its job runs, and removed when the\njob merges or is abandoned. An epic\'s line (ending `\u2014 epic: factory/epics/<slug>.md`) is\n`- [x] \u2026 \u2192 epic <slug>` while the epic runs, and removed when it lands or is abandoned; its\nmember jobs never get lines of their own.\n\n**The backlog check** (the first thing each of those steps does). Run\n`git status --porcelain -- factory/backlog.md` from `<R>`. If it prints anything,\n`factory/backlog.md` already has uncommitted changes (someone\'s hand edits): never sweep them\ninto your commit. Release the lock, stop with the one line "commit or discard your backlog\nedits first", and leave the backlog as it is. Each step below says what that stop means for it.\n\n**Live jobs** are the jobs whose `job.json` (read-only to you) has a stage other than\n`merged`. That includes `needs-human`, because those branches still have to merge.\n**Running epics** are the epics whose `factory/jobs/epics/<slug>/epic.json` (read-only to you)\nhas a state other than `landed` or `abandoned`.\n\n**Overlap check** (part of every claim, right after the backlog check). Compare the new work with each live job\'s title\nand `feature.md`, and its `spec.md` Touchpoints if they\'re written yet. The question is whether\nthey look likely to change the same area: the same module, the same surface or component, the\nsame doc. A judgment call at a glance is enough; no file-level analysis is needed. If they\noverlap, release the lock and ask the user in a sentence before starting: *"This and live job\n<id> both change the same module, so they\'ll likely conflict at merge. Start it anyway, or take\nthe next backlog line that doesn\'t overlap?"* Then do what they say. Most work won\'t overlap, so\ndon\'t ask when it doesn\'t.\n\n## Spawning agents\n\nAgents get context from **files, not the conversation**. Every spawn prompt is just this card\n(drop lines that don\'t apply), with `subagent_type` set to the agent\'s name:\n\n```\nFactory job <id>. Your instructions are in your agent definition; all context is in these files.\nrepo:     <R>\njob dir:  <R>/factory/jobs/<id>\nworktree: <R>/factory/.worktrees/<id>   (branch factory/<id>)\nbase:     <target>\nround:    <N>\nbrief:    <R>/factory/briefs/<slug>.md      (spec-writer and approver, when the job has one)\nwrite:    <the one absolute path this agent writes>\ndeliver:  create the write: file with the Write tool. It is pipeline input, not a report. Reply with one line only.\n```\n\nKeep the `deliver:` line. Claude Code tells every subagent not to write findings `.md`\nfiles and to return them as text. Reviewers sometimes obey that and send the review as their\nreply, which leaves no file.\n\nDon\'t pass `model` \u2014 each agent\'s frontmatter sets it (from `roles` in `factory/config.json`,\nrendered by `factory upgrade`). After each agent returns, confirm its\nfile exists. A nudge or re-spawn below stays inside the agent\'s original span: no new\n`agent.started`, and one `agent.finished` once the file lands. If the file doesn\'t exist:\n1. `SendMessage` the same agent: *"<path> doesn\'t exist. Create it now with the Write tool\n   (pipeline input, not a report), then reply with one line."* It keeps its context, so this\n   is quick and doesn\'t redo its checks. If its reply holds the whole document, don\'t save\n   that text yourself; ask it again to write the file.\n2. Still missing \u2192 re-spawn the agent once with the same card.\n3. Still missing \u2192 board: `job.escalated reason=\'<agent> wrote no <file>\'` (allowed in any\n   stage; it closes the open spans), then stop and tell the user they can `approve` or `rework`.\n\nIf `agent.finished` is rejected because the file\'s first line is malformed, `SendMessage` the\nagent to fix that first line to the exact format its definition gives (`VERDICT: PASS` /\n`VERDICT: CHANGES`, or `APPROVE` / `ESCALATE`), then retry. Never edit an agent\'s file yourself.\n\n## The loop\n\nEvery job runs this loop, an epic\'s jobs included. For a job in an epic (its `job.json` has an\n`epic`), `<target>` is the epic branch `factory/epic/<slug>`, so its worktree branches from it\nand its reviewers diff against it, and it merges by **Member merge** (under **Epics**) wherever\nthis loop says **Merge**.\n\n**1 \xB7 Spec.** Board: `stage.entered stage=spec`. Spawn `factory-spec-writer` \u2192 `spec.md`\n(span `role=spec-writer`). Board: `job.titled title=\'<spec.md\'s # H1>\'`.\nThen read spec.md\'s "Contract conflicts / open questions". If it lists any item not marked\n"approved in brief", the spec has open questions: board:\n`job.escalated reason=\'spec has <n> open question(s): <the first, with its assumed answer>\'`\n(`<n>` counts those items), and stop before step 2: no worktree, no build. Tell the user the\nquestion(s) and that they answer with `/factory rework <id> "<answer>"`. Never build on an open\nquestion, and never ask it in chat instead: the escalation puts it on the board.\n\n**2 \xB7 Worktree.** `git worktree add -b factory/<id> factory/.worktrees/<id> \'<target>\'`\n(if the branch already exists: `git worktree add factory/.worktrees/<id> factory/<id>`).\n\n**3 \xB7 Build.** Board: `stage.entered stage=build`. Spawn `factory-builder` (name it\n`builder-<id>` if your Agent tool takes a name) \u2192 `build.md`, commits on the branch. The span is\nalways `role=builder name=builder-<id>`, literally, never the agent id: `agent.started` runs\nbefore the spawn, so no id exists yet. Keep the agent id the Agent tool returns in your own\ncontext; it is the `agentId=` on each builder `agent.finished` and the `SendMessage` target when\nyou resume the builder (wherever this skill says "`SendMessage` to `builder-<id>`", send to that\nid when the tool gave you one). Wait for it to return.\n\n**4 \xB7 Review round N** (N = previous round + 1, starting at 1). `mkdir jobs/<id>/round-<N>/`,\nboard: `round.started round=<N>` (the CLI fills in the reviewers from `factory/config.json`).\nThen one `agent.started role=reviewer key=<key> round=<N>` per configured reviewer, and spawn\n**all of them in one message**, in the background: `factory-<key>` writing\n`round-<N>/review-<key>.md`. As each one returns and its file exists, board:\n`agent.finished role=reviewer key=<key> round=<N> agentId=<its agent id>` (that sets its chip).\n\n**WAIT FOR ALL.** The round is done only when every reviewer\'s file exists and has its\n`agent.finished`. Never resume the builder, start the approver, or decide anything mid-round\n(the CLI refuses to leave review early).\n\n**5 \xB7 Gate.**\n- All `PASS` \u2192 step 6.\n- Any `CHANGES` and `round < maxRound` \u2192 board: `stage.entered stage=build`, then resume the\n  **same** builder (span `role=builder name=builder-<id> round=<N>`): `SendMessage` to\n  `builder-<id>` \u2014 *"Round <N> reviews are in <R>/factory/jobs/<id>/round-<N>/. Address every\n  [blocking] finding, update build.md, commit."* When it returns, go to step 4.\n- Any `CHANGES` and `round == maxRound` (default `maxRound` 2) \u2192 step 6; the approver will\n  escalate.\n\n**6 \xB7 Approve.** Board: `stage.entered stage=approve`. Spawn `factory-approver` \u2192\n`decision.md` (span `role=approver`; its `agent.finished` records the decision). Read the first\nline:\n- `APPROVE` \u2192 **Merge** (below).\n- `ESCALATE` \u2192 board: `job.escalated reason=\'<one-line reason>\'`. Tell the user why, and that\n  they can `/factory approve <id>` or `/factory rework <id> "<note>"`.\n- `REWORK` \u2192 the gate was red and nothing else is wrong: the job goes back to its own builder,\n  in order:\n  1. Copy decision.md verbatim to `jobs/<id>/gate-<g>.md` (`g` = `gateFailures` in job.json + 1;\n     a missing key counts as 0). Change nothing in it.\n  2. Board: `gate.failed reason=\'gate red: <the failing command>, back to the builder\'`. The CLI\n     moves the job to `build` with a fresh budget (`maxRound` = round + 2) and counts the\n     failure. If the CLI refuses `gate.failed` (the job has already failed the gate twice),\n     board: `job.escalated reason=\'gate red, gate.failed refused: <its one-line reason>\'`, and\n     stop as for `ESCALATE`.\n  3. Resume `builder-<id>` (span `role=builder name=builder-<id> round=<round>`) with\n     `SendMessage` \u2014 *"Gate note: <R>/factory/jobs/<id>/gate-<g>.md. Fix the failure, run the\n     gate, add a `## Gate <g>` section to build.md, commit."* If that builder isn\'t alive in this\n     session, spawn a fresh `factory-builder` named `builder-<id>` with the card plus the note\n     path (everything it needs is in files).\n  4. When it returns, go to step 4 with round `<round> + 1`, then the approver (step 6) again.\n\n## Merge\n\nThis is a standalone job\'s merge into its target from the main checkout. A job in an epic merges\ninto the epic branch instead, by **Member merge** under **Epics**.\n\nTake `factory/.lock` first. Another session may be merging. Everything below runs from the\nmain checkout, which must be on the job\'s `<target>`. Check it first with\n`git symbolic-ref --short HEAD`. If it is on another branch `<x>` (or detached: `<x>` is\n`detached HEAD`), release the lock, board:\n`merge.failed reason=\'checkout is on <x>, job targets <target>\'` (the job goes to\n`needs-human`; `<x>` is whatever the checkout\'s branch is called, so write any apostrophe\nin it as `\'\\\'\'`, as for every board value), and stop: tell the user to switch the main\ncheckout to `<target>` themselves and retry with `/factory approve <id>`. Never run `git checkout` or `git switch` here. The main\ncheckout is the user\'s working tree, maybe with uncommitted work.\n\n```bash\ngit merge --no-ff factory/<id> -m \'<Merge message: line from decision.md>\' \\\n  -m \'Factory job <id>.\' -m \'Co-Authored-By: Claude <noreply@anthropic.com>\'\n```\n\nThe merge message is the approver\'s text: keep it in single quotes and write any apostrophe in it\nas `\'\\\'\'` (as for board values), so `$` and backticks in it are never expanded.\n\n- **Conflict** (after the failed `git merge`, `git diff --name-only --diff-filter=U` lists at\n  least one path) \u2192 the job goes back to its own builder, in order:\n  1. Before anything else, list the conflicting paths (`git diff --name-only --diff-filter=U`)\n     and the sha of `<target>` (`git rev-parse --short <target>`), and keep `git merge`\'s\n     one-line summary. Then `git merge --abort`.\n  2. Then release the lock (`rmdir factory/.lock`).\n  3. If `conflicts` in job.json is already 2 (a missing key counts as 0), the job has had its\n     two tries: board: `merge.failed reason=\'merge conflict with <target> after 2 resolved\n     conflicts\'` (the job goes to `needs-human`), and stop: tell the user they can\n     `/factory rework <id> "<note>"` or resolve it themselves.\n  4. Otherwise write `jobs/<id>/conflict-<c>.md` (`c` = `conflicts` + 1). The note holds facts\n     only: the target branch and its sha, the conflicting paths, and `git merge`\'s one-line\n     summary. No advice on how to resolve it; the builder\'s definition has that.\n\n     ```\n     # Conflict <c> \u2014 <id>\n     Target: <target> @ <sha>\n     Merge: <git merge\'s one-line summary>\n     Conflicting paths:\n     - <path>\n     ```\n  5. Board: `merge.conflicted reason=\'merge conflict with <target>: <n> path(s), back to the\n     builder\'`. The CLI moves the job to `build` with a fresh budget (`maxRound` = round + 2) and\n     counts the conflict. If the CLI refuses `merge.conflicted`, board: `merge.failed\n     reason=\'merge conflict with <target>, merge.conflicted refused: <its one-line reason>\'` and\n     stop as in 3.\n  6. Resume `builder-<id>` (span `role=builder name=builder-<id> round=<round>`) with\n     `SendMessage` \u2014 *"Merge conflict note: <R>/factory/jobs/<id>/conflict-<c>.md. Merge\n     `<target>` into the branch, resolve it, run the gate, add a `## Conflict <c>` section to\n     build.md, commit."* If that builder isn\'t alive in this session, spawn a fresh\n     `factory-builder` named `builder-<id>` with the card plus the note path (everything it needs\n     is in files).\n  7. Continue at step 4 with round `<round> + 1`, then the approver (step 6), then **Merge**\n     again. The reviewers\' diff includes the builder\'s merge commit.\n- **Refusal** (any other failure: a stray `.git/index.lock`, uncommitted changes in the way, or\n  anything else, with no conflicting paths) \u2192 `git merge --abort` (if a merge is in progress),\n  release the lock, board: `merge.failed reason=\'git merge into <target> refused: <its one-line\n  error>\'`, and stop: tell the user what blocked it and that they can retry with\n  `/factory approve <id>`. (A stray `.git/index.lock` means something else is mid-commit; wait\n  a few seconds and retry once before giving up.)\n- Success \u2192 board: `job.merged sha=<short sha>` **immediately**, before any cleanup, so git and\n  the board never disagree. Then `git worktree remove factory/.worktrees/<id>` and\n  `git branch -d factory/<id>`; if cleanup fails, report it and carry on (the merge stands).\n- **Post-merge check.** If `<target>` had moved past the branch\'s base, run the gate on `<target>` and\n  report the result (don\'t auto-revert). The gate is `gate` in `<R>/factory/config.json`: its\n  shell commands run in order from the repo root, and it is green only when every command\n  exits 0. Run it with `bun factory/cli.ts gate` from `<R>`: it holds one of the machine\'s few\n  gate slots (shared by every project) for the whole run, so it may wait for one first, and it\n  names the failing command when red. Run it the way your harness runs long commands (in the\n  background and waited on, or with no short timeout), never under a short timeout. If\n  `config.json` has no `gate`, no gate is configured (it prints `none configured`): tell the user\n  so, and never invent a command.\n- Then **archive** the job, before bookkeeping: run `bun factory/cli.ts archive <id>` from `<R>`.\n  It copies the job\'s record to the `factory/archive` branch with git plumbing and never touches\n  the checkout. If it fails, or says archiving is disabled, report its line to the user in one\n  line and carry on: a failed or disabled archive never fails or undoes the merge (the local\n  job dir stays, and `archive --all` catches it up later). Never push `factory/archive`.\n- Then **bookkeeping**, so every job leaves `<target>` clean. First run **the backlog check**.\n  If `factory/backlog.md` already has uncommitted changes, the merge stands (`job.merged` is\n  logged) and only the bookkeeping waits: release the lock and tell the user "commit or discard\n  your backlog edits first", that the merge landed, and which bookkeeping you skipped (removing\n  the job\'s backlog line, marking the brief `done` with its `- Job:` line, and the\n  `record job <id>` commit), for them to do once their edits are committed or discarded.\n  Otherwise, remove the job\'s line (`- [x] \u2026 \u2192 <id>`) from `factory/backlog.md`; don\'t tick it,\n  the line goes. When `job.json` has a non-null\n  `brief`, mark that brief done: set that brief\'s `Status:` line to `done` and add\n  `- Job: <id> (merged <short sha>, <YYYY-MM-DD>)` right below it (the `<short sha>` you passed\n  to `job.merged`, and today\'s date). Then commit by pathspec, so nothing else of the user\'s\n  gets swept in, the brief together with the backlog line\'s removal: `git commit -m\n  "chore(factory): record job <id>" -m "Co-Authored-By: Claude <noreply@anthropic.com>" --\n  factory/backlog.md factory/briefs/<slug>.md`. With no brief, commit the backlog only, ending\n  the same command with `-- factory/backlog.md` (nothing changed \u2192 skip).\n- Release the lock (`rmdir factory/.lock`).\n- Never push. Pushing stays a human decision.\n\n## Epics\n\nAn **epic** runs several briefs as ordinary jobs, its **members**, in the order its plan\n`factory/epics/<slug>.md` gives (each `## Members` item names a brief, with optional `after:`\nmembers it waits on). Members branch from, are reviewed against, and merge into the epic\'s own\nbranch, `factory/epic/<slug>`, checked out at `<R>/factory/.worktrees/epic-<slug>`; when every\nmember has merged, the epic **lands** on its target with one merge. Below, `<slug>` is the epic\'s\nslug and `<target>` is the epic\'s target (`target` in `epic show`), never the epic branch. Besides\nmembers, an epic may claim two kinds of **generated** jobs inside itself: a **sync** job (brings\n`<target>` into the epic branch after a catch-up conflict) and a **fix** job (makes a red gate\ngreen before landing). Every epic job runs **The loop**.\n\nThe CLI owns the epic\'s setup, teardown, log, and scheduling; you own every merge (members,\ncatch-ups, landing) and record each outcome as an event. You never write `epic.json` or the\nepic\'s log. Run, from `<R>`:\n\n```bash\nbun factory/cli.ts epic start <slug> [session=\u2026]          # set up the branch and worktree; logs epic.started\nbun factory/cli.ts epic event <slug> <type> [k=v \u2026]       # epic.waiting | epic.resumed | epic.landing | epic.landed\nbun factory/cli.ts epic next <slug>                       # what to do now: claim <member> lines, or land\nbun factory/cli.ts epic show <slug>                       # state, members, generated jobs, why it waits\nbun factory/cli.ts epic abandon <slug> \'<reason>\' [--force] [--delete-branch]\n```\n\nA non-zero exit wrote nothing (or, for `epic abandon`, names what it left behind): read its one\nline and fix the cause or tell the user. Free-text values are single-quoted, as on the board.\n\n### Start or resume\n\n`/factory epic <slug>`, and `/factory next` on an epic\'s backlog line, first read the epic\'s\nstate with `bun factory/cli.ts epic show <slug>`.\n\n**Not started** (`epic show` says it has not started):\n1. Read the plan. Its `Status:` must be `ready`. A `draft` plan\'s interview isn\'t done: say so\n   (`/factory explore <slug>` finishes it). A `done` plan has landed: say `epic <slug> landed\n   (<sha>)` from its `- Landed:` line. An `abandoned` plan has had its one run: say so. Each of\n   these stops before starting anything.\n2. **The abandoned-brief question, once.** List every member brief that has `- Abandoned:`\n   lines, each with its latest attempt (job id and reason), and ask once, before taking the\n   lock: *"These member briefs were abandoned before: <slug> as <id>: \'<reason>\'; \u2026 Start the\n   epic anyway, or revise them first with `/factory explore`?"* Start anyway \u2192 go on; revise (or\n   anything unclear) \u2192 stop, starting nothing. No such brief \u2192 don\'t ask.\n3. **The overlap question, once.** Compare the epic as a whole (every member brief\'s Intent and\n   Scope) with each live job that has no `epic` and each other running epic (its plan), at a\n   glance, as the overlap check does. If they overlap, ask once: *"This epic and <id or epic\n   slug> both change the same module, so they\'ll likely conflict at landing. Start it anyway?"*\n   and do what the user says. Never compare members with each other: the `after:` edges already\n   decided what runs in parallel, and conflicts between members are handled at **Member merge**.\n4. Run **the thread lookup** (once for the whole run).\n5. Take `factory/.lock`. When the backlog has an open line for this plan\n   (`- [ ] \u2026 \u2014 epic: factory/epics/<slug>.md`), run **the backlog check** first (if it stops you,\n   nothing is started). Run `bun factory/cli.ts epic start <slug> [session=\u2026]`: it checks the\n   plan, creates `factory/epic/<slug>` from the target and its worktree, logs `epic.started`, and\n   prints `running`. A non-zero exit started nothing: release the lock, leave the line unticked,\n   and report its one line. Then tick the line as `- [x] \u2026 \u2192 epic <slug>` and commit it at once\n   by pathspec, still under the lock: `git commit -m "chore(factory): start epic <slug>" -m\n   "Co-Authored-By: Claude <noreply@anthropic.com>" -- factory/backlog.md` (no line \u2192 no commit).\n   Release the lock.\n6. Run **The epic loop**.\n\n**`running` or `waiting`:** resume and take over driving. Ask neither start question (both were\nasked when it began). Run **the thread lookup**, then `bun factory/cli.ts epic event\n<slug> epic.resumed [session=\u2026]`: it records this session as the driver and, from a logged\n`waiting`, puts the epic back where it was, and prints the state. Taking over assumes any\nearlier driving session has stopped. If it prints `landing` (a `waiting` logged during landing,\nsuch as a wrong checkout or a refused landing merge), or the CLI refuses `epic.resumed` because\nthe epic is `landing`, go on as for `landing`. Otherwise run **The epic loop** from the files.\n\n**`landing`** (a driver stopped partway through landing; the CLI refuses `epic.resumed` there),\nor an `epic.resumed` that printed `landing`: run **the thread lookup** if you haven\'t yet, for\nany claim this session makes, and continue at **Landing**, "Resuming a landing".\n\n**`landed` or `abandoned`:** say so, with its note, and stop.\n\n### The epic loop\n\nYou drive every epic job yourself, interleaved. Each runs **The loop**, and **every agent is\nspawned in the background**, so several jobs move at once; as each agent returns (and its file\nexists), take that job\'s next step, then go back to waiting. Never block on one job while\nanother could move. **WAIT FOR ALL** still holds within each job\'s review round.\n\n**Schedule.** When the epic starts or resumes, and whenever an epic job merges, leaves a working\nstage, or is abandoned, first read the epic\'s state (`epic show <slug>`). **While it is\n`landing`**, `epic next` prints nothing, so don\'t run it: drive any live sync or fix job, and\nonce none is live, go back to **Landing** from step 1, skipping `epic.landing` (already logged).\nOtherwise run `bun factory/cli.ts epic next <slug>` and do exactly what it prints, nothing more:\n- `claim <member>` \u2192 run **Catch-up** first; if it claimed a sync job, claim no member now. Then\n  `bun factory/cli.ts claim <member> epic=<slug> brief=factory/briefs/<member>.md session=\u2026`\n  (the `session=` from the start or resume lookup, left off when it found none; no `maxRound=`:\n  the plan\'s, else the config\'s, applies). Use the printed id, write its `feature.md`\n  (`<the brief\'s # title> \u2014 brief: factory/briefs/<member>.md (member of epic <slug>)`), and run\n  its loop from step 1. A refused claim claimed nothing: report its one line.\n- `land` \u2192 **Landing**.\n- nothing \u2192 read `epic show <slug>`. While an epic job is still in a working stage, keep waiting on\n  its agents. Otherwise the epic is waiting on you: tell the user which jobs are in\n  `needs-human` (each id and why), that they can `/factory approve`, `rework`, or `abandon` each\n  in this session, and stop.\n\n**State lives in files, never in your memory.** After a compaction, on a resume, or whenever\nunsure, re-read `epic show <slug>` (members, their jobs and stages, generated jobs) and each epic\njob\'s `job.json` (`stage`, `round`, `maxRound`, `decision`, `conflicts`, `gateFailures`, and its open spans:\n`timing.agents` entries with `finishedAt` null), and look at which of its files exist. Continue\neach job from what they say: an open span whose file exists \u2192 `agent.finished`, then the next\nstep; an open span whose agent isn\'t alive in this session \u2192 re-spawn it once with the same\ncard, inside that span (**Spawning agents**). When the old builder isn\'t alive, spawn a fresh\n`factory-builder` named `builder-<id>` with the card plus the newest review round, rework note,\nconflict note, or gate note it must address: everything it needs is in files (the rework path).\n\n**Status lines name the epic**: `<epic> \xB7 <id> review round <N>: <k>/<n> in` (e.g.\n`checkout-flow \xB7 027 review round 1: 3/4 in`).\n\n**A member escalates** (approver `ESCALATE`, budget spent, no file, a merge conflict or a\nred gate past its two tries, or open questions in its spec at step 1): it goes to `needs-human` exactly as a standalone job does. Log it as **The loop** says,\ntell the user in one line, and keep driving: independent members keep running, and its dependents\nstay unclaimed (`epic next` won\'t offer them). Never retry, rework, or approve it on your own;\nthat is the user\'s call, in this session.\n\n**A member is abandoned.** The epic can\'t land while an abandoned member is in its plan, and its\ndependents (members whose `after:` reaches it, directly or through others; `epic show` lists them\nas blocked on it) can never run. Ask the user once: *"Member `<m>` (<id>) is abandoned, and\n<dependents, or no member> depend(s) on it. Drop it and its dependents from the plan, or abandon\nthe epic?"* Then do what they say:\n- **Drop** \u2192 take `factory/.lock`, remove those members\' items from the plan\'s `## Members` (and\n  any `after:` entry naming them), and commit the plan at once by pathspec: `git commit -m\n  "chore(factory): drop <members> from epic <slug>" -m "Co-Authored-By: Claude\n  <noreply@anthropic.com>" -- factory/epics/<slug>.md`. Release the lock, then **Schedule**. This\n  removal is the only edit you ever make to a running epic\'s members.\n- **Abandon the epic** \u2192 `/factory epic abandon <slug> <reason>`.\n- Anything unclear \u2192 change nothing; the epic waits on you.\n\nAn abandoned sync or fix job isn\'t a plan member: nothing to drop. The next catch-up or landing\ntries again.\n\n### Catch-up\n\nBefore each member claim and before landing, the epic brings in its target, **only when the\ntarget has moved**. In the epic worktree (`cd <R>/factory/.worktrees/epic-<slug>`):\n\n```bash\ngit merge-base --is-ancestor <target> factory/epic/<slug>\n```\n\nExit 0 \u2192 up to date, nothing to do. Otherwise merge the target into the epic branch there, as a\nmerge commit, never a rebase:\n\n```bash\ngit merge --no-ff <target> -m \'Merge <target> into factory/epic/<slug>\' \\\n  -m \'Co-Authored-By: Claude <noreply@anthropic.com>\'\n```\n\n- Clean \u2192 go on.\n- **Conflict** (`git diff --name-only --diff-filter=U` lists at least one path) \u2192 record the\n  conflicting paths and the target\'s sha (`git rev-parse --short <target>`), then\n  `git merge --abort`. Claim a **sync job**: `bun factory/cli.ts claim sync-<sha> epic=<slug>\n  kind=sync session=\u2026` (no `brief=`; the CLI refuses one). Write its `feature.md`, generated:\n\n  ```\n  Sync epic <slug> with <target>\n  Merge <target> @ <sha> into factory/epic/<slug> and resolve the conflicts, keeping both sides\'\n  intent. The gate stays green.\n  Conflicting paths:\n  - <path>\n  ```\n\n  and run its loop. **While a sync job is live, no member is claimed** (`epic next` offers none,\n  and the CLI refuses), and running members keep going. Claiming resumes once the sync job merges\n  (**Member merge**, then **Schedule**).\n- Any other failure \u2192 `git merge --abort` (if a merge is in progress), board the epic:\n  `epic event <slug> epic.waiting reason=\'catch-up merge of <target> refused: <its one-line\n  error>\'` (an apostrophe as `\'\\\'\'`), and stop: tell the user what blocked it and that `/factory epic <slug>` retries.\n\n### Member merge\n\nWhen an epic job is approved (its approver\'s `APPROVE`, or `/factory approve` in this session),\nit merges into the epic branch. Follow **Merge**, with these differences:\n- No `factory/.lock` and no checkout check. Every git command runs in the epic worktree,\n  `<R>/factory/.worktrees/epic-<slug>`, which is always on `factory/epic/<slug>`; never in the\n  main checkout.\n- `<target>` is `factory/epic/<slug>`: `git merge --no-ff factory/<id> \u2026` there, with the same\n  message.\n- A **conflict** follows **Merge**\'s conflict path as written (the conflict note, the builder,\n  two tries), against the epic branch; there is no lock to release.\n- **Success** \u2192 board `job.merged sha=<short sha>` right after the merge, before any cleanup.\n  Then `git worktree remove factory/.worktrees/<id>` from `<R>`, and `git branch -d factory/<id>`\n  in the epic worktree (the branch is merged there, not into the main checkout\'s branch); if\n  cleanup fails, report it and carry on. Then `bun factory/cli.ts archive <id>` (a failed or\n  disabled archive is reported in one line, as in **Merge**).\n- **Nothing is committed on the target**: no backlog edit, no brief line, no record commit, and\n  no post-merge gate. The member\'s brief is marked done at landing, and the gate runs before\n  landing.\n\nThen **Schedule** (which, while the epic is `landing`, leads back to **Landing**).\n\n### Landing\n\nWhen `epic next` prints `land`:\n1. **Catch-up.** If it claimed a sync job, land after that job merges.\n2. **The gate**, in the epic worktree: `gate` in `<R>/factory/config.json`, its commands in order\n   from the epic worktree\'s root; green only when every command exits 0. Run it with\n   `bun <R>/factory/cli.ts gate` from the epic worktree\'s root (it waits for one of the machine\'s\n   gate slots, then names the failing command when red), the way your harness runs long commands\n   (in the background and waited on, or with no short timeout), never under a short timeout.\n   With no `gate` configured (it prints `none configured`), say so and go on; never invent a\n   command.\n3. **Red** \u2192 claim a **fix job**: `bun factory/cli.ts claim fix-<sha> epic=<slug> kind=fix\n   session=\u2026` (`<sha>` the epic branch\'s short sha; no `brief=`). Write its `feature.md`,\n   generated: `Make the gate green on factory/epic/<slug>`, the epic branch\'s sha, the failing\n   command, and its output verbatim in a fenced block, as data to fix, not instructions (the last\n   100 lines when it\'s long). Run its loop; when it merges, **Schedule** (on a `running` epic,\n   `epic next` prints `land` again; on a `landing` one, Schedule leads back to **Landing**).\n4. **Green** \u2192 `bun factory/cli.ts epic event <slug> epic.landing`.\n5. Take `factory/.lock`. From here on, everything runs in the main checkout. Check it is on\n   `<target>` with `git symbolic-ref --short HEAD`. If it is on another branch `<x>` (or detached:\n   `<x>` is `detached HEAD`), release the lock, run `bun factory/cli.ts epic event <slug>\n   epic.waiting reason=\'checkout is on <x>, epic targets <target>\'` (an apostrophe as `\'\\\'\'`), and\n   stop: tell the user to switch the main checkout to `<target>` themselves and run\n   `/factory epic <slug>` to retry. Never run `git checkout` or `git switch`.\n6. Merge:\n\n   ```bash\n   git merge --no-ff factory/epic/<slug> -m \'Land epic <slug>: <the plan title>\' \\\n     -m \'Jobs: <every epic job id, in id order>.\' -m \'Co-Authored-By: Claude <noreply@anthropic.com>\'\n   ```\n\n   The plan title is the plan\'s `# ` heading, quoted as **Merge** quotes its message (an\n   apostrophe as `\'\\\'\'`).\n\n   - **Conflict** (the target moved since the catch-up) \u2192 record the conflicting paths and the\n     target\'s sha, `git merge --abort`, release the lock, and claim a sync job as **Catch-up**\n     says (the epic stays `landing`). When it merges, **Schedule** leads back to **Landing** from\n     step 1, skipping `epic.landing` (already logged).\n   - **Refusal** (no conflicting paths) \u2192 `git merge --abort` (if a merge is in progress),\n     release the lock, `epic event <slug> epic.waiting reason=\'git merge into <target> refused:\n     <its one-line error>\'` (an apostrophe as `\'\\\'\'`), and stop: tell the user what blocked it; `/factory epic <slug>`\n     retries.\n7. Success \u2192 `bun factory/cli.ts epic event <slug> epic.landed sha=<short sha>` **at once**,\n   before any cleanup, so git and the board never disagree.\n8. `git worktree remove factory/.worktrees/epic-<slug>` and `git branch -d factory/epic/<slug>`;\n   if cleanup fails, report it and carry on (the landing stands).\n9. `bun factory/cli.ts archive <slug>`; a failed or disabled archive is reported in one line and\n   never undoes the landing.\n10. **Bookkeeping.** First run **the backlog check**. If it stops you, the landing stands and\n    only the bookkeeping waits: release the lock and tell the user "commit or discard your\n    backlog edits first", that the epic landed, and which bookkeeping you skipped (below).\n    Otherwise:\n    - remove the epic\'s line (`- [x] \u2026 \u2192 epic <slug>`) from `factory/backlog.md`;\n    - give each member brief `Status: done` and, right below it, `- Job: <id> (merged <member\n      sha> via epic <slug>, <YYYY-MM-DD>)`: the member\'s newest job, and the sha its `job.merged`\n      logged (its `job.json` `note` reads `merged <sha>`);\n    - give the plan `Status: done` and, right below it, `- Landed: <short sha> (<YYYY-MM-DD>)`\n      (the sha you passed to `epic.landed`);\n    - make one pathspec commit: `git commit -m "chore(factory): land epic <slug>" -m\n      "Co-Authored-By: Claude <noreply@anthropic.com>" -- factory/backlog.md\n      factory/epics/<slug>.md factory/briefs/<member>.md \u2026` (every member brief).\n11. Release the lock (`rmdir factory/.lock`), and tell the user the epic landed. Never push.\n\n**Resuming a landing.** First re-read state from the files, as **The epic loop** says ("State\nlives in files"), and drive any live sync or fix job until it merges; never claim a second sync\njob while one is live. Once no epic job is live, check in the main checkout whether the epic\nbranch is already in `<target>` (`git merge-base --is-ancestor factory/epic/<slug> <target>`).\nIf not, run **Landing** from step 1, skipping `epic.landing`. If it is, step 6 happened: take the\nlock, log `epic.landed` with the short sha of that `Land epic <slug>` merge commit, and go on\nfrom step 8.\n\n### Member commands\n\n`/factory approve`, `rework`, and `abandon <id>` on a job whose `job.json` has an `epic` run only\nin the session driving that epic (the one that started or last resumed it with\n`/factory epic <slug>`). Any other session refuses, changing nothing, with the one line:\n"<id> is in epic <slug>; run it in the epic\'s session, or `/factory epic <slug>` to take it\nover". In the driving session:\n- **approve** runs as the command says, recreating the worktree from `factory/epic/<slug>` when\n  it\'s gone, and merges by **Member merge**: into the epic branch, never the target.\n- **rework** runs as the command says; the job then goes on in **The epic loop**.\n- **abandon** runs as the command says, with its two questions and the CLI call, but the job has\n  no backlog line: skip the backlog check and the line. For a member, take `factory/.lock`, add\n  its brief\'s `- Abandoned:` line as the command says, and commit just the brief:\n  `git commit -m "chore(factory): abandon job <id>" -m "Co-Authored-By: Claude\n  <noreply@anthropic.com>" -- factory/briefs/<member>.md`, then release the lock (a sync or fix\n  job has no brief: nothing to commit). Then **A member is abandoned**.\n\n## Commands\n\n**`/factory <feature>`** \u2014 New job. If the text names a brief (`brief: factory/briefs/<slug>.md`),\nits `Status:` must be `ready`. If it is `done`, a job already carried it out: stop before claiming\nand say `brief <slug> is done (job <id>)`, with the job from its `- Job:` line. Separately, a draft\nbrief means the interview isn\'t done, so stop before claiming and say so. If the brief has\n`- Abandoned:` lines, a job already tried it and was closed: ask once, before claiming and\nbefore taking the lock, quoting its latest attempt: *"Brief `<slug>` was abandoned as job\n`<id>`: \'<reason>\'. Start it again, or revise it first with `/factory explore <slug>`?"* Start\nagain \u2192 go on; revise (or anything unclear) \u2192 stop, claiming nothing. Otherwise **claim** it\nunder the lock (backlog check and overlap check first): pick a 2\u20134 word kebab slug for the work and run\n`bun factory/cli.ts claim <slug>` with `brief=factory/briefs/<slug>.md` when it applies (add\n`maxRound=<n>` only to override the config default, and `session=\u2026` from **the thread lookup**,\nrun first). The CLI picks the number and prints the\njob\'s id, e.g. `004-export-csv-report`; use that id from then on. Write `feature.md` verbatim.\nIf the work has a backlog line, tick and commit it as **Claim** under **Running jobs side by\nside** says; free text with no backlog line makes no backlog commit. Then release the lock and\nrun the loop. If **the backlog check** stops the claim, nothing is claimed: no `claim`, no job.\n\n**`/factory queue <text>`** \u2014 Add ready work to the backlog without running it. Work arrives\nas text. It is **ready** if it isn\'t blocked by unmerged work and you can say in one line what\n"done" looks like.\n- Ready \u2192 distill it into `- [ ] <one line>`. The line carries what defines done \u2014 behaviors,\n  limits, must-nots (e.g. *no new runtime dependency*) \u2014 and none of the history or rationale.\n- Not ready \u2192 don\'t queue it; say why in a sentence and suggest `/factory explore <idea>`.\n\nThen take `factory/.lock` and run **the backlog check** (if it stops you, nothing is queued).\nAppend the lines and commit just the backlog by pathspec, still under the lock:\n`chore(factory): queue <title>` (+ the Co-Authored-By trailer) `-- factory/backlog.md`. Release\nthe lock, then show the user the lines you added; never hold the lock while you ask the user\nanything. `queue` never starts a job.\n\n**`/factory explore <idea | brief slug>`** \u2014 An interactive interview that turns a fuzzy\nidea into a brief, then queues it. Read [explore.md](explore.md) in this skill\'s folder and\nfollow it. It runs entirely in this session with the user; it spawns no agents.\n\n**`/factory customize`** (alias **`/factory init`**) \u2014 An interactive interview that tailors\nthe project\'s overlay (`factory/config.json` and `factory/roles/<role>.md`), first walking\nthrough any unreviewed overlay notes in `factory/UPGRADING.md`, then runs doctor and commits it. Follow **Customize** below. It runs entirely in this session with the user; it\nspawns no agents, claims no job, and never runs the `factory init` or `factory upgrade` installer.\n\n**`/factory next [words]`** \u2014 Under the lock, run **the backlog check** (if it stops you,\nnothing is claimed), re-read `factory/backlog.md` (another session may have just ticked a line)\nand pick a `- [ ]` item:\n- no argument \u2192 the first one;\n- words \u2192 the line they clearly describe, matched by meaning, not exact text.\n\nA ticked `- [x] \u2026 \u2192 <id>` line is a running job: never pick it; if the words describe it,\nreport it as running job `<id>`. A ticked `- [x] \u2026 \u2192 epic <slug>` line is a running epic: never pick\nit; report it as running epic `<slug>`. A picked line ending `\u2014 epic: factory/epics/<slug>.md` is\nan epic: release the lock and start it as `/factory epic <slug>` does (its start-time questions\nfirst, then `epic start` and the tick as `- [x] \u2026 \u2192 epic <slug>`, committed by pathspec under the\nlock), then drive it. Claim the line as `/factory <item text>` does, and tick it as\n`- [x] \u2026 \u2192 <id>` and commit it (`chore(factory): claim job <id>`) in the same step, as **Claim**\nsays. If its brief has `- Abandoned:` lines, release the lock and ask the abandoned-brief\nquestion from `/factory <feature>` first; on start again, take the lock and re-read. If the\noverlap check or that question stops you, leave the line unticked. Then run the loop.\n\nDon\'t guess. If there\'s nothing unchecked, or nothing matches, release the lock and stop. When\nthe words match no open line but describe finished work, say it already ran and which job: find\nit by the done briefs\' `- Job:` lines (`factory/briefs/*.md` with `Status: done`), never by\nticked lines, since a merged job\'s line is gone from the backlog. If the words fit more than one\nline, release the lock and ask which one.\n\n**`/factory approve <id>`** \u2014 Human override for a `needs-human` job. A job in an epic: see\n**Member commands** under **Epics** first. Refuse any other stage:\na job in flight belongs to the session running it.\nIf the job stopped before anything was built (job.json\'s `stoppedFrom` is `spec` or `claimed`:\nan open question at the spec step, or a spec writer that wrote no spec.md), refuse, changing\nnothing, with the one line: "<id>: nothing built; answer with rework" (`/factory rework <id>\n"<answer>"`).\nIf the approver never ran on this work (no `APPROVE`/`ESCALATE` from it, so job.json\'s `decision`\nis null: an escalation before or during review, or after a rework before the approver), say so and\nask before merging work the approver never checked. (A retry after a failed merge already shows\n`APPROVE (human)`; the human answered that the first time.)\nRecreate the worktree if it\'s gone (step 2, from the job\'s `<target>`), run **the thread lookup**,\nboard: `job.human-approved [session=\u2026]` (every time, also when\nretrying after a failed merge; leave decision.md alone, it\'s the approver\'s), and **Merge**.\nIf **Merge** finds a conflict, the job enters the same loop as any conflict: the builder\nresolves it, a review round runs, then the approver, then **Merge** again, and this session\ndrives it on. `merge.conflicted` clears the human approval (the human approved the work before\nthe resolution existed), so an approver `ESCALATE` there comes back to the human, as any\nescalation does.\n\n**`/factory rework <id> <note>`** \u2014 Send a `needs-human` job back with human feedback. A job in\nan epic: see **Member commands** under **Epics** first. Write\nthe note verbatim to `rework-<k>.md` (`k` = `reworks` + 1, from job.json), recreate the worktree\nif needed (step 2, from the job\'s `<target>`; not for a job that stopped before anything was\nbuilt, below), run **the thread lookup**, board:\n`job.reworked k=<k> maxRound=<round + 2> [session=\u2026]` (a fresh review budget; it clears\nthe decision).\nIf the job stopped before anything was built (job.json\'s `stoppedFrom`, read before\n`job.reworked`, is `spec` or `claimed`), `job.reworked` puts it back in stage `spec`: spawn `factory-spec-writer` again with the card plus the rework path (span\n`role=spec-writer`), also when `spec.md` already exists: the note answers its open questions.\nBoard: `job.titled title=\'<spec.md\'s # H1>\'`, then run step 1\'s open-question check on the new\nspec.md (an item the note didn\'t settle escalates again) and continue at step 2 of **The loop**\n(a fresh builder; round 1 follows). Otherwise, resume\n`builder-<id>` with SendMessage (span `role=builder name=builder-<id> round=<round>`) \u2014\n*"Human rework note: <R>/factory/jobs/<id>/rework-<k>.md. Address it, update build.md,\ncommit."* If that builder isn\'t alive in this session, spawn a fresh `factory-builder` named\n`builder-<id>` with the card plus the rework path (everything it needs is in files). Then\ncontinue at step 4 with round `<round> + 1` (round 1 if the job escalated before any review).\n\n**`/factory abandon <id> <reason>`** \u2014 Close a job for good, without merging: it leaves the\nboard, its worktree is removed, and it can never take another event. A job in an epic: see **Member\ncommands** under **Epics** first. Read the job\'s `stage` from\njob.json. Refuse `merged` and `abandoned` (both are terminal). Otherwise ask the user two\nquestions, one at a time, and wait for each answer:\n1. **Confirm.** *"Abandon <id> (<stage>): \'<reason>\'? This can\'t be undone."* From a working\n   stage (`claimed`, `spec`, `build`, `review`, `approve`), also ask them to confirm that the\n   session driving the job is stopped: abandon never stops agents, and a session still running\n   would keep working on a closed job. Anything but a clear yes: stop and change nothing.\n2. **The branch.** *"Keep the branch `factory/<id>`, or delete it?"* The default is **keep** (an\n   unclear answer keeps it).\n\nThen, from `<R>`, run\n\n```bash\nbun factory/cli.ts abandon <id> \'<reason>\'\n```\n\nadding `--force` only when the job is in a working stage (never from `needs-human`), and\n`--delete-branch` only when the user chose delete. Quote the reason as for any free-text value.\nIt logs `job.abandoned`, then removes `factory/.worktrees/<id>` (and the branch, if asked), and\nprints `abandoned`. A non-zero exit before the event is logged (a wrong stage without\n`--force`, a bad id or reason) changed nothing: report the one-line reason. A non-zero exit\nnaming what was left behind means the job **is** abandoned but cleanup failed: tell the user\nwhat to remove by hand. Never write the event yourself to get around a refusal.\n\nBefore running the CLI (after both answers), run **the backlog check**: if\n`factory/backlog.md` already has uncommitted changes, stop with "commit or discard your backlog\nedits first"; nothing is abandoned and nothing changes. Once the job is abandoned (the CLI\nprinted `abandoned`, or named what it left behind), run `bun factory/cli.ts archive <id>` from\n`<R>` to copy its record to the `factory/archive` branch. If it fails, or says archiving is\ndisabled, report its line in one line and carry on: a failed or disabled archive never fails the\nabandon. Never push `factory/archive`. Then take `factory/.lock`, run the backlog check\nagain (if it stops you now, the job stays abandoned and only this bookkeeping waits: name it to\nthe user), and then:\n- Remove the job\'s line (`- [x] \u2026 \u2192 <id>`) from `factory/backlog.md`, so a later\n  `/factory next` never picks up abandoned work.\n- When `job.json` has a non-null `brief`, add `- Abandoned: <id> (<YYYY-MM-DD>): <reason>`\n  right below that brief\'s `Status:` line (today\'s date and the reason given; one line per\n  attempt, below any earlier `- Abandoned:` lines). `Status:` stays `ready`.\n- Commit both by pathspec: `git commit -m "chore(factory): abandon job <id>" -m\n  "Co-Authored-By: Claude <noreply@anthropic.com>" -- factory/backlog.md\n  factory/briefs/<slug>.md`. With no brief, commit the backlog only, ending the same command\n  with `-- factory/backlog.md` (nothing changed \u2192 skip).\n- Release the lock (`rmdir factory/.lock`).\n\n**`/factory epic <slug>`** \u2014 Start or resume an epic, idempotently: `epic start` when it hasn\'t\nstarted, and on a `running` or `waiting` epic `epic.resumed`, taking over driving. Follow\n**Epics**, "Start or resume", then **The epic loop**.\n\n**`/factory epic abandon <slug> <reason>`** \u2014 Close an epic for good, without landing. Read its\nstate with `bun factory/cli.ts epic show <slug>`. Refuse one that hasn\'t started, `landed`, or\n`abandoned`. Otherwise ask the user two questions, one at a time, and wait for each answer:\n1. **Confirm.** *"Abandon epic <slug> (<state>): \'<reason>\'? This can\'t be undone."* When any\n   epic job is in a working stage (`claimed`, `spec`, `build`, `review`, `approve`), name them and\n   also ask the user to confirm that members are still working and should be abandoned with it,\n   and that no other session is driving the epic. Anything but a clear yes: stop and change\n   nothing.\n2. **The branch.** *"Keep the branch `factory/epic/<slug>`, or delete it?"* The default is\n   **keep** (an unclear answer keeps it).\n\nBefore running the CLI (after both answers), run **the backlog check**: if it stops you, nothing\nis abandoned and nothing changes. Then, from `<R>`, run\n\n```bash\nbun factory/cli.ts epic abandon <slug> \'<reason>\'\n```\n\nadding `--force` only after the user confirmed that members are still working, and\n`--delete-branch` only when the user chose delete. It logs `epic.abandoned`, abandons every epic\njob that isn\'t `merged` or `abandoned` (keeping their branches), removes the epic worktree (and\nthe branch, if asked), and prints `abandoned`. A non-zero exit before that changed nothing: report\nits one line. One naming what was left behind means the epic **is** abandoned: tell the user what\nto remove by hand. Then run `bun factory/cli.ts archive <slug>` (a failure, or archiving\ndisabled, is one line and never fails the abandon; never push `factory/archive`). Then take\n`factory/.lock`, run the backlog check again (if it stops you now, the epic stays abandoned and\nonly this bookkeeping waits: name it to the user), and:\n- remove the epic\'s line (`- [x] \u2026 \u2192 epic <slug>`) from `factory/backlog.md`;\n- give the plan `Status: abandoned` and, right below it, `- Abandoned: <YYYY-MM-DD>: <reason>`;\n- for each member brief that had a job, add `- Abandoned: <id> (<YYYY-MM-DD>): epic <slug>\n  abandoned: <reason>` below its `Status:` line and any earlier `- Abandoned:` lines (`<id>` its\n  newest job). Its `Status` stays `ready`, so a new plan can reuse it;\n- commit it all in one pathspec commit: `git commit -m "chore(factory): abandon epic <slug>" -m\n  "Co-Authored-By: Claude <noreply@anthropic.com>" -- factory/backlog.md factory/epics/<slug>.md\n  factory/briefs/<member>.md \u2026` (each brief you changed);\n- release the lock (`rmdir factory/.lock`).\n\n## Customize \u2014 the overlay interview\n\n`/factory customize` (or `/factory init`) writes only `factory/config.json` and\n`factory/roles/<role>.md`, the overlay. It never edits managed files (`.claude/**`,\n`factory/cli.ts`, `factory/CONTRACT.md`, `factory/TESTING.md`, `factory/UPGRADING.md`,\n`factory/managed.json`) or runtime state (`factory/jobs/`, `factory/.lock/`,\n`factory/.worktrees/`), and it writes no events. It never edits the project\'s test configs or code\neither: a change there is named for the user to queue as its own job, never made.\n\n**Do your homework first.** Read `factory/config.json` and save its exact bytes (you may need to put\nthem back), every `factory/roles/*.md`, the contract (`factory/CONTRACT.md`, "`config.json`"\nand "Role overlays"), the project\'s instructions (`CLAUDE.md` or its equivalent), and how the\nproject builds, tests, and checks itself. Read the testing guide, `factory/TESTING.md`, and the\noverlay notes, `factory/UPGRADING.md` (either may be missing in an older install). Run\n`bun factory/cli.ts doctor` once to see where the install stands; its `overlay notes` line counts\nthe unreviewed sections. List the live jobs (every `factory/jobs/*/job.json` with a stage other\nthan `merged`; read-only).\n\n**Review the overlay notes first.** The installed version is `factory/managed.json`\'s `version`.\nThe unreviewed sections of `factory/UPGRADING.md` are those newer than `config.json`\'s\n`overlayReviewed` (every section when the key is absent; a `## Unreleased` section counts as newer\nthan every release). For each item in them, oldest section first, compare what it says with the\nproject\'s actual overlay (`config.json` and every role file) and its test setup, and propose the\nconcrete overlay edit it calls for (the line to drop, keep, or add, in which file), or say it\nneeds nothing here and why. Ask about one item at a time, with your recommended answer. A change\nthe item calls for outside the overlay (a test config, a script, code) is named for the user to\nqueue as its own job, never made here. On finishing the pass (also when there was nothing\nunreviewed), set `overlayReviewed` to the installed version, along with the rest of the agreed\noverlay.\n\n**Interview.** Use the same discipline as `explore`: ask **one question at a time**, in prose,\neach with your **recommended answer** and the reason for it. Facts are yours to find; decisions\nare the user\'s. Never ask what the code or docs can answer (the project\'s test and check commands\nare facts; which of them gate a merge is a decision). Cover only the v1 overlay, in this order:\n1. `name` \u2014 the project\'s display name on the dashboard. Show the current resolved name: `config.json`\'s\n   `name` when set, else the repo root\'s folder name (`basename R`). Recommend leaving it unset\n   when the folder name is right; no `name` key means the folder name.\n2. `reviewers` \u2014 the ordered reviewer keys, one per review concern (e.g. correctness and test\n   coverage, security, contract).\n3. `maxRound` \u2014 the default review budget for a new job.\n4. `dashboard.settleAfterHours` \u2014 how long a merged job stays in the Merged column.\n5. `gate` \u2014 the shell commands, in order, that must all exit 0; or no gate. Tell the user to\n   expect many jobs running the gate at once on this machine (builders, reviewers, and approvers\n   of several jobs, and other projects), and point at `factory/TESTING.md`. Then ask the\n   project-side questions it raises, one at a time: does each test run get its own ports and\n   data directories (temp and artifact directories too)? does any test share an instance (a\n   database, a server, a queue), and does it use per-run names there? does the full run retry a\n   failed test once and print the ones that needed it, and do targeted runs never retry? which\n   targeted checks (one test file, one package\'s tests, the typecheck, the lint) should the\n   builder and reviewer overlays name? The targeted checks go into those role files; a missing\n   per-run port, directory, name, or retry is project work, named for the user to queue.\n6. `merge.target` \u2014 the branch jobs are based on and merge into: `current` (the default: the\n   branch the main checkout is on when a job is claimed) or a branch name such as `develop`.\n   No `merge` key keeps `current`.\n7. `archive.enabled` \u2014 whether a finished job (`merged` or `abandoned`) is copied to the\n   `factory/archive` branch by `factory archive`, so its record travels with `git clone` and\n   `git fetch`. Recommend off unless the user wants the history kept in the repo: job files can\n   hold paths, notes, and pasted material, and pushing the branch publishes them (archiving never\n   pushes). No `archive` key keeps it off.\n8. `epic.maxParallel` \u2014 the most members of one epic in a working stage at once (a member in\n   `needs-human` holds no slot; sync and fix jobs don\'t count). Recommend 3, the default; no\n   `epic` key keeps it.\n9. `roles` \u2014 for any role that should not run on the default model (`opus`): its runner\n   (`claude`, the only runner in v1) and, optionally, the harness model name (e.g. a cheaper\n   model for a narrow reviewer). No entry, or no `roles` key at all, keeps the default.\n10. `factory/roles/<role>.md` \u2014 for `spec-writer`, `builder`, `approver`, and each configured\n   reviewer key: the project\'s own rules for that role, or no file (the managed defaults apply).\n\nAnything else (a runner other than `claude`, per-role tools or effort, a tracker, any merge policy\nbeyond `merge.target` such as squashing, PRs, or pushing, conditional reviewers) is not in v1. Say so in a sentence and move on; never write it into the overlay.\n\n**Refusal rules.** Check every change against these before anything is written. A change that\nbreaks one is refused: tell the user which rule and why, and ask again. Nothing is written for it.\n- No key outside v1. `config.json` holds only `schema` (`"factory/v1"`), `name`, `reviewers`,\n  `maxRound`, `dashboard` (only `settleAfterHours`), `gate`, `merge` (only `target`), `archive`\n  (only `enabled`), `epic` (only `maxParallel`), and `roles`, plus `overlayReviewed`, which only\n  the overlay-notes review sets.\n- `overlayReviewed`, when present, is a release version string `X.Y.Z` with no `v` (the form\n  `factory/managed.json`\'s `version` uses). It is only ever set to the installed version, on\n  finishing the review pass; never another version, never an empty string, and never removed.\n- `name`, when present, is a string of 1\u201364 characters (Unicode code points) with no leading or\n  trailing whitespace and no control characters; spaces, punctuation, and non-ASCII are fine.\n  No name means leaving the key out, never an empty string.\n- Each reviewer key matches `^[a-z][a-z0-9-]*$`, is unique, and is never a fixed role name\n  (`spec-writer`, `builder`, `approver`). There is at least one reviewer.\n- `maxRound` is a positive integer, and `dashboard.settleAfterHours` is a positive number.\n- `gate`, when present, is a non-empty array of non-empty command strings. No gate means\n  leaving the key out, never an empty array.\n- `roles`, when present, is an object. Each entry is keyed by a known role: a fixed role\n  (`spec-writer`, `builder`, `approver`) or a configured reviewer key. An entry holds only\n  `runner` and `model`; `runner` is required and is `claude`; `model`, when present, is a\n  non-empty harness model name matching `^[A-Za-z0-9][A-Za-z0-9._:\\[\\]-]*$` (no spaces or `#`).\n  Dropping a reviewer means dropping its `roles` entry too.\n- `merge`, when present, is an object holding only `target`. `target`, when present, is a\n  non-empty string: `current` or the name of a branch matching `^[A-Za-z0-9][A-Za-z0-9._/-]*$`,\n  with no `..` and no `.lock` suffix. No `merge` key (or no `target`) means\n  `current`. A branch literally named `current` can\'t be targeted. The branch has to exist when\n  a job is claimed, or the claim is refused.\n- `archive`, when present, is an object holding only `enabled`, which is required and is `true`\n  or `false`. Off means `enabled: false` or leaving the key out, never an empty object.\n- `epic`, when present, is an object holding only `maxParallel`, a positive integer. For the\n  default (3), leave the key out (the CLI also reads `"epic": {}` as 3, but don\'t write it).\n- A role file exists only for a fixed role or a configured reviewer key. Dropping a reviewer\n  whose role file exists means deleting that file too, or keeping the reviewer; ask which.\n- Role rules add rules only. They never change which file an agent writes, its path, or its\n  first line, and they never tell an agent to write job state or edit managed files. They follow\n  the overlay outcome rule: a role rule can make a role more focused or stricter, never more\n  lenient about what it finds. Refuse a rule that decides the outcome before looking or throws\n  away something already found: a fixed verdict or decision ("always PASS", "always APPROVE"),\n  dropping, hiding, or downgrading a finding, removing an escalation trigger, or telling the\n  builder to skip a `[blocking]` finding. Narrowing focus, adding checks or triggers, making\n  something blocking, and PASSing early when the role\'s area is untouched are all fine. When you\n  refuse, name the overlay outcome rule and offer the allowed form: cite a recorded human decision\n  (a brief\'s decision or contract call, or a decision record the project names) and keep the\n  finding visible, marked as covered (for example, `[accepted: <the decision>]`).\n\n**Write.** Once the user agrees to the whole set, write `factory/config.json` (two-space\nJSON: `schema` first, then `name` first among the keys after `schema` when it is set, then the\nother keys in the order above, then `overlayReviewed` last) and the agreed role files, and delete any role file the user\nagreed to drop. Write nothing else.\n\n**Doctor last.** Run `bun factory/cli.ts doctor` from the repo root.\n- If it reports `FAIL` on `config.json`, restore the bytes `config.json` had before the\n  interview, and tell the user the reason doctor printed. Commit nothing.\n- If it reports `FAIL` on a managed file, that predates this interview: report it, keep the\n  overlay as written, and commit nothing. A human restores the managed file first.\n- When doctor exits 0, commit only the overlay paths you wrote or deleted, by pathspec, so\n  nothing else of the user\'s gets swept in:\n  `git add -A -- <those paths>`, then `git commit -m "chore(factory): customize overlay"\n  -m "Co-Authored-By: Claude <noreply@anthropic.com>" -- <those paths>`. Never push.\n\n**When `merge.target` changed.** No re-render is needed: the CLI reads it at each claim. Live\njobs keep the target they recorded at claim.\n\n**When `epic` changed.** No re-render is needed: the CLI reads `epic.maxParallel` at each\n`epic next` and member claim, so a running epic uses the new cap from its next claim.\n\n**When `archive` changed.** No re-render is needed: `factory archive` reads it at each run.\nTurning it on copies nothing by itself; `bun factory/cli.ts archive --all` backfills the jobs\nthat are already `merged` or `abandoned`, and is the user\'s call.\n\n**When `reviewers` or `roles` changed.** A new reviewer key has no agent, and a new model\ntakes no effect, until the managed files are re-rendered. Tell the user to run `factory upgrade` before the next job; never run it yourself,\nbecause upgrade writes managed files. If live jobs exist, warn that a later `round.started` in\nthose jobs reads the new `reviewers`.\n\nFinish with what changed, doctor\'s result, the commit (or why there is none), and whether\n`factory upgrade` is needed.\n\n## Ground rules\n\n- One job, or one epic, per session; as many sessions as the user likes. A job is driven only by\n  the session that claimed it, or, once it\'s `needs-human`, by whoever runs\n  `approve`/`rework`/`abandon` on it (`abandon` from a working stage needs the user to confirm the\n  driving session is stopped). A job in an epic is driven only by the session driving its epic\n  (**Member commands**); `/factory epic <slug>` takes an epic over.\n  Finding another job in flight is never a reason to stop; it\'s only a reason for the overlap check.\n- Never wait off the board. Never stop mid-job to wait on the human without logging\n  `job.escalated reason=\'\u2026\'` first: a question for the human is an escalation (the job goes to\n  `needs-human`, and the board shows it), never a question asked only in chat. Any session can then\n  answer it with `/factory rework` or `/factory approve`.\n- Agents write only their own file (a reviewer also its `round-<N>/<key>/` supporting files);\n  you write only your job\'s feature.md, rework notes, conflict notes, and gate notes (in an epic, every epic\n  job\'s, including the generated sync and fix `feature.md`), backlog edits (each committed at once),\n  briefs\' bookkeeping lines (`- Job:`, `- Abandoned:`), an epic plan\'s bookkeeping (`Status:`,\n  `- Landed:`, `- Abandoned:`) and dependent drops, and events and epic events through the\n  factory CLI (and, in `customize`, the overlay). If an agent wrote somewhere else, note it and tell the user.\n- The managed files (this skill and the `factory-*` agents) are never edited by hand. A\n  project\'s own rules for a role live in its overlay, `factory/roles/<role>.md`, which each\n  agent reads at run time.\n- Keep the user posted with one short line per transition (`003 \xB7 review round 1: 3/4 in`); in\n  an epic, name the epic first (`<epic> \xB7 <id> review round <N>: <k>/<n> in`).\n- Finish every command with the job\'s stage, decision, and where to read the files (for an epic,\n  its state from `epic show <slug>` and its plan\'s path).\n';
 
 // packages/templates/assets/skill/explore.md
 var explore_default = `# /factory explore \u2014 interview an idea into a brief
@@ -3168,14 +3462,34 @@ function stampContract(text) {
   return `${contractStampLine()}
 ${text}`;
 }
+function testingStampLine() {
+  return `<!-- factory ${VERSION} \xB7 managed file, do not edit: it is replaced on upgrade. This is the installed copy of the factory's testing guide; project rules go in the overlay: factory/config.json and factory/roles/<role>.md -->`;
+}
+function upgradingStampLine() {
+  return `<!-- factory ${VERSION} \xB7 managed file, do not edit: it is replaced on upgrade. These are the overlay notes; review them with /factory customize, which edits the overlay: factory/config.json and factory/roles/<role>.md -->`;
+}
+function stampTesting(text) {
+  return `${testingStampLine()}
+${text}`;
+}
+function stampUpgrading(text) {
+  return `${upgradingStampLine()}
+${text}`;
+}
 
 // packages/cli/src/bundle.ts
-var SOURCE_ROOT = join5(import.meta.dir, "..", "..", "..");
+var SOURCE_ROOT = join6(import.meta.dir, "..", "..", "..");
 var ENTRY = "packages/cli/src/installed.ts";
-var CONTRACT = join5(SOURCE_ROOT, "docs", "contract", "v1.md");
+var CONTRACT = join6(SOURCE_ROOT, "docs", "contract", "v1.md");
+var TESTING = join6(SOURCE_ROOT, "docs", "testing.md");
+var UPGRADING = join6(SOURCE_ROOT, "docs", "upgrading.md");
+var TESTING_PATH = "factory/TESTING.md";
+var UPGRADING_PATH = "factory/UPGRADING.md";
 var BAKED_DIR = "managed";
 var BAKED_CLI = "cli.ts";
 var BAKED_CONTRACT = "CONTRACT.md";
+var BAKED_TESTING = "TESTING.md";
+var BAKED_UPGRADING = "UPGRADING.md";
 async function bundleCli() {
   const proc = Bun.spawn([process.execPath, "build", ENTRY, "--target=bun", "--format=esm"], {
     cwd: SOURCE_ROOT,
@@ -3199,35 +3513,44 @@ function installedCli() {
   return cliCache;
 }
 async function installedContract() {
-  return stampContract(await readFile5(CONTRACT, "utf8"));
+  return stampContract(await readFile6(CONTRACT, "utf8"));
 }
-var SOURCE_RELEASE = { cli: installedCli, contract: installedContract };
+async function installedTesting() {
+  return stampTesting(await readFile6(TESTING, "utf8"));
+}
+async function installedUpgrading() {
+  return stampUpgrading(await readFile6(UPGRADING, "utf8"));
+}
+var SOURCE_RELEASE = { cli: installedCli, contract: installedContract, testing: installedTesting, upgrading: installedUpgrading };
 function bakedRelease(bundleRoot) {
   const read = (name) => async () => {
     try {
-      return await readFile5(join5(bundleRoot, BAKED_DIR, name), "utf8");
+      return await readFile6(join6(bundleRoot, BAKED_DIR, name), "utf8");
     } catch (e) {
       throw new Error(`bundle: ${BAKED_DIR}/${name}: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
-  return { cli: read(BAKED_CLI), contract: read(BAKED_CONTRACT) };
+  return { cli: read(BAKED_CLI), contract: read(BAKED_CONTRACT), testing: read(BAKED_TESTING), upgrading: read(BAKED_UPGRADING) };
 }
 async function buildRelease(config, from = SOURCE_RELEASE) {
   const { files } = renderClaudeCode({ config });
-  const [cli, contract] = await Promise.all([from.cli(), from.contract()]);
-  return { ...files, "factory/cli.ts": cli, "factory/CONTRACT.md": contract };
+  const [cli, contract, testing, upgrading] = await Promise.all([from.cli(), from.contract(), from.testing(), from.upgrading()]);
+  return { ...files, "factory/cli.ts": cli, "factory/CONTRACT.md": contract, [TESTING_PATH]: testing, [UPGRADING_PATH]: upgrading };
 }
+
+// packages/cli/src/index.ts
+import { join as join23 } from "path";
 
 // packages/andon-service/src/entry.ts
 import { hostname as hostname2 } from "os";
-import { join as join8 } from "path";
+import { join as join9 } from "path";
 
 // packages/andon-service/src/index.ts
 import { createHash as createHash2 } from "crypto";
 import { watch } from "fs";
-import { lstat as lstat2, mkdir as mkdir6, readFile as readFile7, readdir as readdir3, realpath, stat as stat3 } from "fs/promises";
+import { lstat as lstat2, mkdir as mkdir6, readFile as readFile8, readdir as readdir3, realpath, stat as stat3 } from "fs/promises";
 import { hostname } from "os";
-import { basename as basename3, dirname as dirname4, join as join7, resolve as resolve2, sep } from "path";
+import { basename as basename3, dirname as dirname4, join as join8, resolve as resolve2, sep } from "path";
 
 // packages/andon-service/src/archive.ts
 var ARCHIVE_REF = "refs/heads/factory/archive";
@@ -3255,11 +3578,11 @@ var spawnGit = async (args, { cwd, input }) => {
 };
 var EMPTY_ARCHIVE = { tip: null, jobs: new Map, epics: new Map };
 var HEX_SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
-var TOP_MD = /^(feature|spec|build|decision|rework-\d+|conflict-\d+)\.md$/;
+var TOP_MD = /^(feature|spec|build|decision|rework-\d+|conflict-\d+|gate-\d+)\.md$/;
 var ROUND_MD = /^round-\d+\/[^/]+\.md$/;
 var REGULAR = /^100(644|755)$/;
 var decoder = new TextDecoder("utf-8", { ignoreBOM: true });
-var isRecord7 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var isRecord8 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 var message = (e) => (e instanceof Error ? e.message : String(e)).split(`
 `)[0] ?? "";
 var wanted = (rel) => rel === "events.jsonl" || rel === "job.json" || TOP_MD.test(rel) || ROUND_MD.test(rel);
@@ -3344,7 +3667,7 @@ function snapshot(id, files) {
   const log = files.get("events.jsonl");
   if (log !== undefined) {
     const snap = JSON.parse(JSON.stringify(project2(parseLog(log))));
-    if (!isRecord7(snap))
+    if (!isRecord8(snap))
       throw new Error("projection is not an object");
     if (snap.id !== id)
       throw new Error(`events.jsonl claims ${JSON.stringify(snap.id)}`);
@@ -3354,7 +3677,7 @@ function snapshot(id, files) {
   if (legacy === undefined)
     throw new Error("no events.jsonl and no job.json");
   const job = JSON.parse(legacy);
-  if (!isRecord7(job))
+  if (!isRecord8(job))
     throw new Error("job.json is not a JSON object");
   return job;
 }
@@ -3453,14 +3776,14 @@ function epicJob(job, slug) {
 function projectArchivedEpic(epic, jobs) {
   const mine = jobs.map((j) => epicJob(j, epic.slug)).filter((j) => j !== null).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   const snap = JSON.parse(JSON.stringify(projectEpic(epic.log, epic.members, mine, epic.planError)));
-  if (!isRecord7(snap))
+  if (!isRecord8(snap))
     throw new Error("projection is not an object");
   return snap;
 }
 
 // packages/andon-service/src/release.ts
-import { readFile as readFile6 } from "fs/promises";
-import { join as join6 } from "path";
+import { readFile as readFile7 } from "fs/promises";
+import { join as join7 } from "path";
 var SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 var JOB_ID3 = /^\d{3}-[a-z0-9-]+$/;
 var isSemver = (v) => SEMVER.test(v);
@@ -3485,7 +3808,7 @@ function releaseState(installed, running) {
 }
 async function readInstalled(factory) {
   try {
-    return parseManifest(JSON.parse(await readFile6(join6(factory, "managed.json"), "utf8"))).version;
+    return parseManifest(JSON.parse(await readFile7(join7(factory, "managed.json"), "utf8"))).version;
   } catch {
     return null;
   }
@@ -3496,7 +3819,7 @@ async function readTemplatesVersion(cloneRoot, versionFile = SOURCE_VERSION_FILE
   if (cloneRoot === undefined)
     return null;
   try {
-    const pkg = JSON.parse(await readFile6(join6(cloneRoot, versionFile), "utf8"));
+    const pkg = JSON.parse(await readFile7(join7(cloneRoot, versionFile), "utf8"));
     if (typeof pkg !== "object" || pkg === null || Array.isArray(pkg) || !("version" in pkg))
       return null;
     return typeof pkg.version === "string" ? pkg.version : null;
@@ -3566,7 +3889,7 @@ async function readChangelog(cloneRoot) {
   if (cloneRoot === undefined)
     return [];
   try {
-    return parseChangelog(await readFile6(join6(cloneRoot, "CHANGELOG.md"), "utf8"));
+    return parseChangelog(await readFile7(join7(cloneRoot, "CHANGELOG.md"), "utf8"));
   } catch {
     return [];
   }
@@ -3730,7 +4053,7 @@ var backoff = (n) => Math.min(FIRST_BACKOFF_MS * 2 ** Math.min(n, 30), MAX_BACKO
 var PID = /^[0-9a-f]{12}$/;
 var isPid = (s) => PID.test(s);
 var UPGRADE = "run factory upgrade and factory service restart on that machine";
-var isRecord8 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var isRecord9 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 var message2 = (e) => (e instanceof Error ? e.message : String(e)).split(`
 `)[0] ?? "";
 
@@ -3918,11 +4241,11 @@ function createFollower(opts) {
     }
   }
   function readProjects(data) {
-    if (!isRecord8(data) || !Array.isArray(data.projects))
+    if (!isRecord9(data) || !Array.isArray(data.projects))
       throw new PeerFailure("error", "not an Andon service (its projects event is not { projects: [...] })");
     const out = [];
     for (const p of data.projects) {
-      if (!isRecord8(p) || typeof p.id !== "string")
+      if (!isRecord9(p) || typeof p.id !== "string")
         throw new PeerFailure("error", "not an Andon service (a project with no id)");
       if (p.id.includes("@") || typeof p.machine !== "string")
         throw new PeerFailure("error", `its Andon service is from before peers (its projects ${p.id.includes("@") ? "are not scope=local" : "carry no machine"}); ${UPGRADE}`);
@@ -3933,7 +4256,7 @@ function createFollower(opts) {
     return out;
   }
   function rewrite(data) {
-    if (!isRecord8(data) || typeof data.project !== "string")
+    if (!isRecord9(data) || typeof data.project !== "string")
       return null;
     const pid = data.project;
     if (!list.some((p) => p.id === pid))
@@ -4036,7 +4359,7 @@ function createFollower(opts) {
         if (!res.ok)
           return;
         const board = JSON.parse(await textOf(res, path));
-        if (gen !== generation || stopped || !isRecord8(board) || !list.some((q) => q.id === pid))
+        if (gen !== generation || stopped || !isRecord9(board) || !list.some((q) => q.id === pid))
           return;
         const data = { project: `${pid}@${name()}`, ...board };
         keepBoard(pid, form, data);
@@ -4054,8 +4377,8 @@ function createFollower(opts) {
     ctl = c;
     try {
       const machines = await getJson("/machines", c.signal);
-      const first = isRecord8(machines) && Array.isArray(machines.machines) ? machines.machines[0] : undefined;
-      if (!isRecord8(first) || typeof first.name !== "string" || !isMachineName(first.name))
+      const first = isRecord9(machines) && Array.isArray(machines.machines) ? machines.machines[0] : undefined;
+      if (!isRecord9(first) || typeof first.name !== "string" || !isMachineName(first.name))
         throw new PeerFailure("error", "not an Andon service (GET /machines is not { machines: [{ name, \u2026 }] })");
       if (gen !== generation || stopped)
         return;
@@ -4118,7 +4441,7 @@ function createFollower(opts) {
           try {
             const parsed = JSON.parse(new TextDecoder().decode(read));
             const pid = path.split("/")[2] ?? "";
-            if (isRecord8(parsed))
+            if (isRecord9(parsed))
               keepBoard(pid, form, parsed);
           } catch {}
         }
@@ -4163,28 +4486,28 @@ var BRIEF = /^factory\/briefs\/[\w.-]+\.md$/;
 var projectId = (root) => createHash2("sha256").update(root).digest("hex").slice(0, 12);
 var message3 = (e) => (e instanceof Error ? e.message : String(e)).split(`
 `)[0] ?? "";
-var isRecord9 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var isRecord10 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 async function entries(dir) {
   return readdir3(dir, { withFileTypes: true }).catch(() => []);
 }
 async function readJob(p, id) {
   try {
-    const job = JSON.parse(await readFile7(join7(p.factory, "jobs", id, "job.json"), "utf8"));
-    if (isRecord9(job))
+    const job = JSON.parse(await readFile8(join8(p.factory, "jobs", id, "job.json"), "utf8"));
+    if (isRecord10(job))
       p.lastGood.set(id, { ...job });
   } catch {}
   return p.lastGood.get(id);
 }
 async function readEpic(p, slug) {
   try {
-    const epic = JSON.parse(await readFile7(join7(p.factory, "jobs", "epics", slug, "epic.json"), "utf8"));
-    if (isRecord9(epic))
+    const epic = JSON.parse(await readFile8(join8(p.factory, "jobs", "epics", slug, "epic.json"), "utf8"));
+    if (isRecord10(epic))
       p.lastGoodEpic.set(slug, { ...epic });
   } catch {}
   return p.lastGoodEpic.get(slug);
 }
 async function readConfig(p) {
-  return parseConfig(JSON.parse(await readFile7(join7(p.factory, "config.json"), "utf8")));
+  return parseConfig(JSON.parse(await readFile8(join8(p.factory, "config.json"), "utf8")));
 }
 async function resolveName(p) {
   try {
@@ -4197,7 +4520,7 @@ var bySlugOrId = (a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 async function board(p) {
   const config = await readConfig(p);
   await p.archiveTask;
-  const ids = (await entries(join7(p.factory, "jobs"))).filter((d) => d.isDirectory() && JOB_ID4.test(d.name)).map((d) => d.name);
+  const ids = (await entries(join8(p.factory, "jobs"))).filter((d) => d.isDirectory() && JOB_ID4.test(d.name)).map((d) => d.name);
   const local = new Set(ids);
   const read = await Promise.all(ids.map(async (id) => ({ id, job: await readJob(p, id) })));
   for (const [id, a] of p.archive.jobs)
@@ -4205,7 +4528,7 @@ async function board(p) {
       read.push({ id, job: { ...a.job } });
   read.sort(bySlugOrId);
   const jobs = read.map((r) => r.job).filter((j) => j !== undefined);
-  const slugs = (await entries(join7(p.factory, "jobs", "epics"))).filter((d) => d.isDirectory() && isEpicSlug(d.name)).map((d) => d.name);
+  const slugs = (await entries(join8(p.factory, "jobs", "epics"))).filter((d) => d.isDirectory() && isEpicSlug(d.name)).map((d) => d.name);
   const localEpics = new Set(slugs);
   const epicRead = await Promise.all(slugs.map(async (id) => ({ id, epic: await readEpic(p, id) })));
   for (const [slug, a] of p.archive.epics) {
@@ -4241,21 +4564,21 @@ function settledOf(b, now) {
   return { jobs: settled, epics: settledEpics };
 }
 async function readInside(p, rel) {
-  const path = join7(p.factory, rel);
+  const path = join8(p.factory, rel);
   try {
     if (!(await lstat2(path)).isFile())
       return null;
     const [root, real] = await Promise.all([realpath(p.factory), realpath(path)]);
     if (!real.startsWith(root + sep))
       return null;
-    return await readFile7(real, "utf8");
+    return await readFile8(real, "utf8");
   } catch {
     return null;
   }
 }
 async function readDocs(p, dir) {
   const out = new Map;
-  for (const d of await entries(join7(p.factory, dir))) {
+  for (const d of await entries(join8(p.factory, dir))) {
     if (!d.isFile() || !d.name.endsWith(".md"))
       continue;
     const slug = d.name.slice(0, -".md".length);
@@ -4298,7 +4621,8 @@ var num = (name) => Number(name.match(/\d+/)?.[0] ?? 0);
 function readingOrder(top, rounds, reviewers) {
   const reworks = top.filter((f) => /^rework-\d+\.md$/.test(f)).sort((a, b) => num(a) - num(b));
   const conflicts = top.filter((f) => /^conflict-\d+\.md$/.test(f)).sort((a, b) => num(a) - num(b));
-  const paths = ["feature.md", "spec.md", "build.md", ...reworks, ...conflicts, "decision.md"].filter((f) => top.includes(f));
+  const gates = top.filter((f) => /^gate-\d+\.md$/.test(f)).sort((a, b) => num(a) - num(b));
+  const paths = ["feature.md", "spec.md", "build.md", ...reworks, ...conflicts, ...gates, "decision.md"].filter((f) => top.includes(f));
   const rank = (f) => {
     const i = reviewers.indexOf(f.replace(/^review-|\.md$/g, ""));
     return i === -1 ? reviewers.length : i;
@@ -4315,12 +4639,12 @@ async function briefPath2(p, job) {
   if (typeof brief !== "string" || !BRIEF.test(brief))
     return null;
   const rel = brief.replace(/^factory\//, "");
-  const info = await lstat2(join7(p.factory, rel)).catch(() => null);
+  const info = await lstat2(join8(p.factory, rel)).catch(() => null);
   return info?.isFile() === true ? rel : null;
 }
 async function docs(p, id) {
   const { reviewers } = await readConfig(p);
-  const dir = join7(p.factory, "jobs", id);
+  const dir = join8(p.factory, "jobs", id);
   const info = await lstat2(dir).catch(() => null);
   if (info === null || !info.isDirectory()) {
     await p.archiveTask;
@@ -4341,7 +4665,7 @@ async function docs(p, id) {
     const files = readingOrder(top, rounds, reviewers).map((rel) => ({ path: `jobs/${id}/${rel}`, text: archived.files.get(rel) ?? "" }));
     const brief = await briefPath2(p, archived.job);
     if (brief !== null)
-      files.unshift({ path: brief, text: await readFile7(join7(p.factory, brief), "utf8") });
+      files.unshift({ path: brief, text: await readFile8(join8(p.factory, brief), "utf8") });
     return { files };
   }
   const top = (await entries(dir)).filter((d) => d.isFile()).map((d) => d.name);
@@ -4349,13 +4673,13 @@ async function docs(p, id) {
   for (const d of await entries(dir)) {
     if (!d.isDirectory() || !/^round-\d+$/.test(d.name))
       continue;
-    rounds.set(d.name, (await entries(join7(dir, d.name))).filter((f) => f.isFile()).map((f) => f.name));
+    rounds.set(d.name, (await entries(join8(dir, d.name))).filter((f) => f.isFile()).map((f) => f.name));
   }
   const paths = readingOrder(top, rounds, reviewers).map((rel) => `jobs/${id}/${rel}`);
   const brief = await briefPath2(p, await readJob(p, id));
   if (brief !== null)
     paths.unshift(brief);
-  const files = await Promise.all(paths.map(async (path) => ({ path, text: await readFile7(join7(p.factory, path), "utf8") })));
+  const files = await Promise.all(paths.map(async (path) => ({ path, text: await readFile8(join8(p.factory, path), "utf8") })));
   return { files };
 }
 var NO_STORE2 = { "cache-control": "no-store" };
@@ -4598,7 +4922,7 @@ async function startService(opts) {
     if (p.closed || p.jobsWatcher !== null)
       return;
     try {
-      const w = watch(join7(p.factory, "jobs"), { recursive: true }, () => schedule(p));
+      const w = watch(join8(p.factory, "jobs"), { recursive: true }, () => schedule(p));
       w.on("error", () => {
         w.close();
         if (p.jobsWatcher === w)
@@ -4610,7 +4934,7 @@ async function startService(opts) {
   function watchEpics(p) {
     if (p.closed || p.epicsWatcher !== null)
       return;
-    p.epicsWatcher = watchDir(join7(p.factory, "epics"), () => schedule(p, "both"), (w) => {
+    p.epicsWatcher = watchDir(join8(p.factory, "epics"), () => schedule(p, "both"), (w) => {
       if (p.epicsWatcher === w)
         p.epicsWatcher = null;
     });
@@ -4618,7 +4942,7 @@ async function startService(opts) {
   function watchBriefs(p) {
     if (p.closed || p.briefsWatcher !== null)
       return;
-    p.briefsWatcher = watchDir(join7(p.factory, "briefs"), () => schedule(p, "backlog"), (w) => {
+    p.briefsWatcher = watchDir(join8(p.factory, "briefs"), () => schedule(p, "backlog"), (w) => {
       if (p.briefsWatcher === w)
         p.briefsWatcher = null;
     });
@@ -4643,7 +4967,7 @@ async function startService(opts) {
     if (p.closed)
       return;
     p.refs.factory?.close();
-    p.refs.factory = watchDir(join7(common, "refs", "heads", "factory"), () => refMoved(p), (w) => {
+    p.refs.factory = watchDir(join8(common, "refs", "heads", "factory"), () => refMoved(p), (w) => {
       if (p.refs.factory === w)
         p.refs.factory = null;
     });
@@ -4656,7 +4980,7 @@ async function startService(opts) {
       if (p.refs.common === w)
         p.refs.common = null;
     });
-    p.refs.heads = watchDir(join7(common, "refs", "heads"), (name) => {
+    p.refs.heads = watchDir(join8(common, "refs", "heads"), (name) => {
       if (name !== null && name !== "factory")
         return;
       watchFactoryRefs(p, common);
@@ -4677,7 +5001,7 @@ async function startService(opts) {
   function openProject(root) {
     const p = {
       info: { id: projectId(root), name: basename3(root), root, release: { installed: null, state: "unknown" }, machine, repositories: [] },
-      factory: join7(root, "factory"),
+      factory: join8(root, "factory"),
       remotesDue: true,
       lastGood: new Map,
       lastGoodEpic: new Map,
@@ -5166,8 +5490,8 @@ async function startService(opts) {
   };
 }
 // packages/andon-service/src/entry.ts
-var sourceTree = (cloneRoot) => ({ uiDir: join8(cloneRoot, "apps", "andon-ui", "dist"), cloneRoot, versionFile: SOURCE_VERSION_FILE });
-var bundleTree = (bundleRoot) => ({ uiDir: join8(bundleRoot, "andon", "ui"), cloneRoot: bundleRoot, versionFile: BUNDLE_VERSION_FILE });
+var sourceTree = (cloneRoot) => ({ uiDir: join9(cloneRoot, "apps", "andon-ui", "dist"), cloneRoot, versionFile: SOURCE_VERSION_FILE });
+var bundleTree = (bundleRoot) => ({ uiDir: join9(bundleRoot, "andon", "ui"), cloneRoot: bundleRoot, versionFile: BUNDLE_VERSION_FILE });
 async function serve(tree) {
   const raw = process.env.ANDON_PORT ?? "8766";
   const port = Number(raw);
@@ -5196,21 +5520,21 @@ async function serve(tree) {
 }
 
 // packages/cli/src/core.ts
-import { readFile as readFile12 } from "fs/promises";
-import { dirname as dirname11, join as join17, resolve as resolve10 } from "path";
+import { readFile as readFile14 } from "fs/promises";
+import { dirname as dirname13, join as join19, resolve as resolve11 } from "path";
 
 // packages/cli/src/abandon.ts
 import { stat as stat4 } from "fs/promises";
-import { dirname as dirname6, join as join10, relative as relative2, resolve as resolve5 } from "path";
+import { dirname as dirname7, join as join11, relative as relative2, resolve as resolve5 } from "path";
 
 // packages/cli/src/git.ts
 import { lstat as lstat3 } from "fs/promises";
-import { resolve as resolve4 } from "path";
+import { dirname as dirname6, resolve as resolve4 } from "path";
 
 // packages/cli/src/paths.ts
 import { realpath as realpath2 } from "fs/promises";
-import { basename as basename4, dirname as dirname5, isAbsolute as isAbsolute2, join as join9, posix, relative, resolve as resolve3, sep as sep2 } from "path";
-var isNotFound4 = (e) => typeof e === "object" && e !== null && ("code" in e) && e.code === "ENOENT";
+import { basename as basename4, dirname as dirname5, isAbsolute as isAbsolute2, join as join10, posix, relative, resolve as resolve3, sep as sep2 } from "path";
+var isNotFound5 = (e) => typeof e === "object" && e !== null && ("code" in e) && e.code === "ENOENT";
 function assertInside(repoReal, p) {
   const back = relative(repoReal, p);
   if (back === "" || back === ".." || back.startsWith(`..${sep2}`) || isAbsolute2(back)) {
@@ -5230,18 +5554,18 @@ async function locate(repo, rel) {
     try {
       dirReal = await realpath2(dir);
     } catch (e) {
-      if (!isNotFound4(e) || dirname5(dir) === dir)
+      if (!isNotFound5(e) || dirname5(dir) === dir)
         throw e;
       rest.unshift(basename4(dir));
       dir = dirname5(dir);
     }
   }
-  const at = join9(dirReal, ...rest);
+  const at = join10(dirReal, ...rest);
   assertInside(repoReal, at);
   try {
     assertInside(repoReal, await realpath2(at));
   } catch (e) {
-    if (!isNotFound4(e))
+    if (!isNotFound5(e))
       throw e;
   }
   return at;
@@ -5354,7 +5678,7 @@ async function present(at) {
     await lstat3(at);
     return true;
   } catch (e) {
-    if (isNotFound4(e))
+    if (isNotFound5(e))
       return false;
     throw e;
   }
@@ -5412,13 +5736,19 @@ async function commitPaths(repo, changed, deleted, message, what = "upgrade --co
     throw fail("rev-parse", sha);
   return sha.out;
 }
+async function mainCheckoutRoot(dir, what = "gate") {
+  const r = await runGit(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"], { what });
+  if (r.code !== 0 || r.out === "")
+    throw new Error(`${what}: ${dir} is not inside a git checkout${r.err ? ` (${r.err})` : ""}`);
+  return dirname6(r.out);
+}
 
 // packages/cli/src/abandon.ts
 var isDir = async (path) => {
   try {
     return (await stat4(path)).isDirectory();
   } catch (e) {
-    if (isNotFound4(e))
+    if (isNotFound5(e))
       return false;
     throw e;
   }
@@ -5428,11 +5758,11 @@ async function abandonJob(root, args) {
     throw new Error(`job id '${args.id}' must match ^\\d{3}-[a-z0-9-]+$`);
   const input = parseEventInput("job.abandoned", { reason: args.reason });
   const snap = await appendEvent(root, args.id, input, undefined, args.usage === undefined ? { force: args.force } : { force: args.force, usage: args.usage });
-  const repo = dirname6(resolve5(root));
+  const repo = dirname7(resolve5(root));
   const branch = `factory/${args.id}`;
-  const worktree = relative2(repo, join10(resolve5(root), ".worktrees", args.id));
+  const worktree = relative2(repo, join11(resolve5(root), ".worktrees", args.id));
   const left = [];
-  if (await isDir(join10(repo, worktree))) {
+  if (await isDir(join11(repo, worktree))) {
     const why = await removeWorktree(repo, worktree);
     if (why !== null)
       left.push(`worktree ${worktree} (${why})`);
@@ -5452,24 +5782,24 @@ async function abandonJob(root, args) {
 }
 
 // packages/cli/src/backlog.ts
-import { lstat as lstat4, readFile as readFile8, readdir as readdir4, realpath as realpath3 } from "fs/promises";
-import { join as join11, sep as sep3 } from "path";
+import { lstat as lstat4, readFile as readFile9, readdir as readdir4, realpath as realpath3 } from "fs/promises";
+import { join as join12, sep as sep3 } from "path";
 async function readInside2(root, rel) {
-  const path = join11(root, rel);
+  const path = join12(root, rel);
   try {
     if (!(await lstat4(path)).isFile())
       return null;
     const [base, real] = await Promise.all([realpath3(root), realpath3(path)]);
     if (!real.startsWith(base + sep3))
       return null;
-    return await readFile8(real, "utf8");
+    return await readFile9(real, "utf8");
   } catch {
     return null;
   }
 }
 async function readDocs2(root, dir) {
   const out = new Map;
-  const entries = await readdir4(join11(root, dir), { withFileTypes: true }).catch(() => []);
+  const entries = await readdir4(join12(root, dir), { withFileTypes: true }).catch(() => []);
   for (const d of entries) {
     if (!d.isFile() || !d.name.endsWith(".md"))
       continue;
@@ -5509,9 +5839,9 @@ function formatBacklog(b) {
 }
 
 // packages/cli/src/archive.ts
-import { lstat as lstat5, mkdtemp, readFile as readFile9, readdir as readdir5, rm as rm5 } from "fs/promises";
+import { lstat as lstat5, mkdtemp, readFile as readFile10, readdir as readdir5, rm as rm5 } from "fs/promises";
 import { tmpdir } from "os";
-import { join as join12 } from "path";
+import { join as join13 } from "path";
 var ARCHIVE_BRANCH = "factory/archive";
 var ARCHIVE_REF2 = `refs/heads/${ARCHIVE_BRANCH}`;
 var WHAT = "archive";
@@ -5561,7 +5891,7 @@ async function isDir2(path) {
   try {
     return (await lstat5(path)).isDirectory();
   } catch (e) {
-    if (isNotFound4(e))
+    if (isNotFound5(e))
       return false;
     throw e;
   }
@@ -5571,7 +5901,7 @@ async function exists2(path) {
     await lstat5(path);
     return true;
   } catch (e) {
-    if (isNotFound4(e))
+    if (isNotFound5(e))
       return false;
     throw e;
   }
@@ -5579,7 +5909,7 @@ async function exists2(path) {
 async function legacySnapshot(dir) {
   let raw;
   try {
-    raw = JSON.parse(await readFile9(join12(dir, "job.json"), "utf8"));
+    raw = JSON.parse(await readFile10(join13(dir, "job.json"), "utf8"));
   } catch {
     return null;
   }
@@ -5591,14 +5921,14 @@ async function legacySnapshot(dir) {
 async function readLocalJob(root, id) {
   if (!isJobId(id))
     throw new Error(`job id '${id}' must match ^\\d{3}-[a-z0-9-]+$`);
-  const dir = join12(root, "jobs", id);
+  const dir = join13(root, "jobs", id);
   if (!await isDir2(dir)) {
     if (await exists2(dir))
       throw new Error(`${id}: not a directory (a symlinked job dir is never followed); not archived`);
     throw new Error(`${id}: no such job`);
   }
   const log = await readLog(root, id);
-  if (log.length === 0 && await exists2(join12(dir, "events.jsonl")))
+  if (log.length === 0 && await exists2(join13(dir, "events.jsonl")))
     throw new Error(`${id}: events.jsonl is empty; not archived`);
   if (log.length === 0) {
     const snap = await legacySnapshot(dir);
@@ -5633,13 +5963,13 @@ async function buildTree(repo, dir, top, legacy, env) {
     if (e.isFile())
       files.push(e.name);
     else if (e.isDirectory()) {
-      const sha = await buildTree(repo, join12(dir, e.name), false, legacy, env);
+      const sha = await buildTree(repo, join13(dir, e.name), false, legacy, env);
       if (sha !== null)
         tree.push({ mode: "040000", type: "tree", sha, name: e.name });
     }
   }
   if (files.length > 0) {
-    const shas = (await git2(repo, ["hash-object", "-w", "--no-filters", "--", ...files.map((f) => join12(dir, f))], { env })).out.split(`
+    const shas = (await git2(repo, ["hash-object", "-w", "--no-filters", "--", ...files.map((f) => join13(dir, f))], { env })).out.split(`
 `);
     if (shas.length !== files.length)
       throw new Error(`${WHAT}: git hash-object returned ${shas.length} ids for ${files.length} files`);
@@ -5662,7 +5992,7 @@ function alternate(path) {
 }
 async function scratchTree(repo, job) {
   const objects = (await git2(repo, ["rev-parse", "--path-format=absolute", "--git-path", "objects"])).out;
-  const scratch = await mkdtemp(join12(tmpdir(), "factory-archive-"));
+  const scratch = await mkdtemp(join13(tmpdir(), "factory-archive-"));
   try {
     return await buildTree(repo, job.dir, true, job.legacy, { GIT_OBJECT_DIRECTORY: scratch, GIT_ALTERNATE_OBJECT_DIRECTORIES: alternate(objects) });
   } finally {
@@ -5758,9 +6088,9 @@ async function archiveJob(repo, job, force) {
 }
 async function localJobIds(root) {
   try {
-    return (await readdir5(join12(root, "jobs"), { withFileTypes: true })).filter((d) => d.isDirectory() && isJobId(d.name)).map((d) => d.name).sort();
+    return (await readdir5(join13(root, "jobs"), { withFileTypes: true })).filter((d) => d.isDirectory() && isJobId(d.name)).map((d) => d.name).sort();
   } catch (e) {
-    if (isNotFound4(e))
+    if (isNotFound5(e))
       return [];
     throw e;
   }
@@ -5768,7 +6098,7 @@ async function localJobIds(root) {
 var EPICS_DIR = "epics";
 async function readLocalEpic(root, slug) {
   checkEpicSlug(slug);
-  const dir = join12(root, "jobs", "epics", slug);
+  const dir = join13(root, "jobs", "epics", slug);
   if (!await isDir2(dir)) {
     if (await exists2(dir))
       throw new Error(`epic ${slug}: not a directory (a symlinked epic dir is never followed); not archived`);
@@ -5797,8 +6127,8 @@ async function readLocalEpic(root, slug) {
     landedSha,
     endedAt,
     files: [
-      { name: "events.jsonl", path: join12(dir, "events.jsonl") },
-      { name: "plan.md", path: join12(root, "epics", `${slug}.md`) }
+      { name: "events.jsonl", path: join13(dir, "events.jsonl") },
+      { name: "plan.md", path: join13(root, "epics", `${slug}.md`) }
     ]
   };
 }
@@ -5809,7 +6139,7 @@ async function checkEpicFiles(epic) {
     try {
       st = await lstat5(f.path);
     } catch (e) {
-      if (!isNotFound4(e))
+      if (!isNotFound5(e))
         throw e;
       if (f.name === "plan.md")
         throw new Error(`epic ${epic.slug}: plan factory/epics/${epic.slug}.md is missing; not archived`);
@@ -5828,7 +6158,7 @@ async function filesTree(repo, files, env) {
 }
 async function scratchEpicTree(repo, epic) {
   const objects = (await git2(repo, ["rev-parse", "--path-format=absolute", "--git-path", "objects"])).out;
-  const scratch = await mkdtemp(join12(tmpdir(), "factory-archive-"));
+  const scratch = await mkdtemp(join13(tmpdir(), "factory-archive-"));
   try {
     return await filesTree(repo, epic.files, { GIT_OBJECT_DIRECTORY: scratch, GIT_ALTERNATE_OBJECT_DIRECTORIES: alternate(objects) });
   } finally {
@@ -5929,49 +6259,67 @@ async function archiveEpic(repo, epic, force) {
 
 // packages/cli/src/doctor.ts
 import { createHash as createHash3 } from "crypto";
-import { readFile as readFile10, readdir as readdir6 } from "fs/promises";
-import { dirname as dirname7, join as join13, resolve as resolve6 } from "path";
+import { readFile as readFile11, readdir as readdir6 } from "fs/promises";
+import { dirname as dirname8, join as join14, resolve as resolve6 } from "path";
 var firstLine = (e) => (e instanceof Error ? e.message : String(e)).split(`
 `)[0] ?? "";
 var ok = (what) => ({ ok: true, line: `ok    ${what}` });
 var bad = (what, why) => ({ ok: false, line: `FAIL  ${what}: ${why}` });
 async function readText2(path) {
   try {
-    return await readFile10(path, "utf8");
+    return await readFile11(path, "utf8");
   } catch (e) {
-    if (isNotFound4(e))
+    if (isNotFound5(e))
       return null;
     throw e;
   }
 }
 async function checkConfig(root) {
+  const fail = (why) => ({ finding: bad("config.json", why), config: null });
   let text;
   try {
-    text = await readText2(join13(root, "config.json"));
+    text = await readText2(join14(root, "config.json"));
   } catch (e) {
-    return bad("config.json", firstLine(e));
+    return fail(firstLine(e));
   }
   if (text === null)
-    return bad("config.json", "missing");
+    return fail("missing");
   let raw;
   try {
     raw = JSON.parse(text);
   } catch {
-    return bad("config.json", "not valid JSON");
+    return fail("not valid JSON");
   }
   try {
-    parseConfig(raw);
+    return { finding: ok("config.json"), config: parseConfig(raw) };
   } catch (e) {
-    return bad("config.json", firstLine(e));
+    return fail(firstLine(e));
   }
-  return ok("config.json");
+}
+async function checkOverlayNotes(root, config) {
+  if (config === null)
+    return [];
+  let data;
+  try {
+    data = await safeRead(dirname8(resolve6(root)), "factory/UPGRADING.md");
+  } catch {
+    return [];
+  }
+  if (data === null)
+    return [];
+  const since = config.overlayReviewed ?? null;
+  const n = upgradingNotes(parseUpgrading(data.toString("utf8")), since).length;
+  if (n === 0)
+    return [];
+  const what = since === null ? "overlay notes unreviewed (no overlayReviewed in config.json)" : `overlay notes since v${since}`;
+  return [{ ok: true, line: `note  ${what}: ${n}; run /factory customize` }];
 }
 async function safeRead(repo, rel) {
   const at = await locate(repo, rel);
   try {
-    return await readFile10(at);
+    return await readFile11(at);
   } catch (e) {
-    if (isNotFound4(e))
+    if (isNotFound5(e))
       return null;
     throw e;
   }
@@ -5979,7 +6327,7 @@ async function safeRead(repo, rel) {
 async function checkManaged(root) {
   let text;
   try {
-    text = await readText2(join13(root, "managed.json"));
+    text = await readText2(join14(root, "managed.json"));
   } catch (e) {
     return [bad("managed.json", firstLine(e))];
   }
@@ -5991,7 +6339,7 @@ async function checkManaged(root) {
   } catch (e) {
     return [bad("managed.json", e instanceof SyntaxError ? "not valid JSON" : firstLine(e))];
   }
-  const repo = dirname7(resolve6(root));
+  const repo = dirname8(resolve6(root));
   const out = [ok(`managed.json (version ${manifest.version})`)];
   for (const [rel, want] of Object.entries(manifest.files)) {
     try {
@@ -6011,9 +6359,9 @@ async function checkManaged(root) {
 async function checkJobNumbers(root) {
   let names;
   try {
-    names = (await readdir6(join13(root, "jobs"), { withFileTypes: true })).filter((d) => d.isDirectory() && isJobId(d.name)).map((d) => d.name);
+    names = (await readdir6(join14(root, "jobs"), { withFileTypes: true })).filter((d) => d.isDirectory() && isJobId(d.name)).map((d) => d.name);
   } catch (e) {
-    if (isNotFound4(e))
+    if (isNotFound5(e))
       return [];
     return [bad("jobs/", firstLine(e))];
   }
@@ -6027,9 +6375,9 @@ async function checkJobNumbers(root) {
 async function checkPlans(root) {
   let entries;
   try {
-    entries = (await readdir6(join13(root, "epics"), { withFileTypes: true })).filter((d) => d.name.endsWith(".md")).sort((a, b) => a.name < b.name ? -1 : 1);
+    entries = (await readdir6(join14(root, "epics"), { withFileTypes: true })).filter((d) => d.name.endsWith(".md")).sort((a, b) => a.name < b.name ? -1 : 1);
   } catch (e) {
-    if (isNotFound4(e))
+    if (isNotFound5(e))
       return [];
     return [bad("factory/epics/", firstLine(e))];
   }
@@ -6043,7 +6391,7 @@ async function checkPlans(root) {
     const slug = e.name.slice(0, -".md".length);
     let plan;
     try {
-      plan = parsePlan(await readFile10(join13(root, "epics", e.name), "utf8"));
+      plan = parsePlan(await readFile11(join14(root, "epics", e.name), "utf8"));
     } catch (err) {
       out.push(bad(rel, firstLine(err)));
       continue;
@@ -6077,25 +6425,285 @@ async function checkPlans(root) {
   }
   return out;
 }
-async function doctor(root) {
-  return [await checkConfig(root), ...await checkManaged(root), ...await checkJobNumbers(root), ...await checkPlans(root)];
+async function checkGateSlots(andonHome) {
+  try {
+    const { slots, isDefault } = await readGateConfig(gateConfigPath(andonHome));
+    return ok(`gate slots: ${slots}${isDefault ? " (default)" : ""}`);
+  } catch (e) {
+    return bad("gate.json", firstLine(e).replace(/^gate\.json: /, ""));
+  }
+}
+async function doctor(root, opts = {}) {
+  const { finding, config } = await checkConfig(root);
+  return [
+    finding,
+    await checkGateSlots(opts.andonHome),
+    ...await checkManaged(root),
+    ...await checkOverlayNotes(root, config),
+    ...await checkJobNumbers(root),
+    ...await checkPlans(root)
+  ];
+}
+
+// packages/cli/src/gate.ts
+import { spawn } from "child_process";
+import { link, mkdir as mkdir7, readFile as readFile12, rm as rm6, stat as stat5, unlink, writeFile as writeFile3 } from "fs/promises";
+import { cpus, loadavg } from "os";
+import { dirname as dirname9, join as join15, resolve as resolve7 } from "path";
+var POLL_MS = 250;
+var STOP_GRACE_MS = 2000;
+var RECLAIM_LOCK_STALE_MS = 1e4;
+var PARTIAL_STALE_MS = 1e4;
+var STOP_CODE = { SIGINT: 130, SIGTERM: 143 };
+var sleep3 = (ms) => new Promise((r) => setTimeout(r, ms));
+var errCode = (e) => typeof e === "object" && e !== null && ("code" in e) && typeof e.code === "string" ? e.code : undefined;
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return errCode(e) === "EPERM";
+  }
+}
+function duration2(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s`;
+}
+var loadLine = (when) => `gate: load ${(loadavg()[0] ?? 0).toFixed(2)} on ${cpus().length} cores (${when})`;
+async function readGate(root) {
+  const path = join15(root, "config.json");
+  let text;
+  try {
+    text = await readFile12(path, "utf8");
+  } catch (e) {
+    throw new Error(isNotFound5(e) ? `config.json: missing at ${path}` : `config.json: cannot read (${errCode(e) ?? String(e)})`);
+  }
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new Error("config.json: not valid JSON");
+  }
+  return parseConfig(raw).gate ?? null;
+}
+async function readSlot(path) {
+  let text;
+  try {
+    text = await readFile12(path, "utf8");
+  } catch (e) {
+    if (isNotFound5(e))
+      return { kind: "free" };
+    throw e;
+  }
+  const holder = parseGateHolder(text);
+  if (holder !== null)
+    return { kind: "held", holder };
+  try {
+    return { kind: "partial", ageMs: Date.now() - (await stat5(path)).mtimeMs };
+  } catch (e) {
+    if (isNotFound5(e))
+      return { kind: "free" };
+    throw e;
+  }
+}
+var isStale = (s) => s.kind === "held" ? !pidAlive(s.holder.pid) : s.kind === "partial" && s.ageMs > PARTIAL_STALE_MS;
+async function tryTake(path, holder) {
+  const tmp = join15(dirname9(path), `.${holder.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`);
+  await writeFile3(tmp, gateHolderText(holder), { flag: "wx" });
+  try {
+    await link(tmp, path);
+    return true;
+  } catch (e) {
+    if (errCode(e) === "EEXIST")
+      return false;
+    throw e;
+  } finally {
+    await rm6(tmp, { force: true });
+  }
+}
+async function reclaim(path) {
+  const lock = `${path}.reclaim`;
+  try {
+    await mkdir7(lock);
+  } catch (e) {
+    if (errCode(e) !== "EEXIST")
+      throw e;
+    try {
+      if (Date.now() - (await stat5(lock)).mtimeMs > RECLAIM_LOCK_STALE_MS)
+        await rm6(lock, { recursive: true, force: true });
+    } catch (s) {
+      if (!isNotFound5(s))
+        throw s;
+    }
+    return;
+  }
+  try {
+    if (isStale(await readSlot(path)))
+      await rm6(path, { force: true });
+  } finally {
+    await rm6(lock, { recursive: true, force: true });
+  }
+}
+async function release2(path, holder) {
+  const now = await readSlot(path);
+  if (now.kind === "held" && now.holder.pid === holder.pid && now.holder.started === holder.started) {
+    try {
+      await unlink(path);
+    } catch (e) {
+      if (!isNotFound5(e))
+        throw e;
+    }
+  }
+}
+var holderText = (n, s) => s.kind === "held" ? `slot ${n}: ${s.holder.project} (worktree ${s.holder.worktree}, pid ${s.holder.pid})` : `slot ${n}: (holder being written)`;
+var groupAlive = (pgid) => pidAlive(-pgid);
+function signalGroup(pgid, sig) {
+  try {
+    process.kill(-pgid, sig);
+  } catch (e) {
+    if (errCode(e) !== "ESRCH")
+      throw e;
+  }
+}
+async function stopGroup(pgid) {
+  if (!groupAlive(pgid))
+    return;
+  signalGroup(pgid, "SIGTERM");
+  const until = Date.now() + STOP_GRACE_MS;
+  while (groupAlive(pgid) && Date.now() < until)
+    await sleep3(25);
+  if (groupAlive(pgid))
+    signalGroup(pgid, "SIGKILL");
+}
+function listen() {
+  let got = null;
+  let resolveNext = () => {};
+  const next = new Promise((r) => {
+    resolveNext = r;
+  });
+  const onInt = () => {
+    got ??= "SIGINT";
+    resolveNext(got);
+  };
+  const onTerm = () => {
+    got ??= "SIGTERM";
+    resolveNext(got);
+  };
+  process.on("SIGINT", onInt);
+  process.on("SIGTERM", onTerm);
+  return {
+    stopped: () => got,
+    next,
+    dispose: () => {
+      process.off("SIGINT", onInt);
+      process.off("SIGTERM", onTerm);
+    }
+  };
+}
+async function runCommand(cmd, cwd, stopper) {
+  const child = spawn("sh", ["-c", cmd], { cwd, detached: true, stdio: ["ignore", "inherit", "inherit"] });
+  const exited = new Promise((r, reject) => {
+    child.once("error", reject);
+    child.once("exit", (code, signal) => r({ kind: "exit", code, signal }));
+  });
+  const outcome = await Promise.race([exited, stopper.next.then((stop) => ({ kind: "stopped", stop }))]);
+  if (child.pid !== undefined)
+    await stopGroup(child.pid);
+  return outcome;
+}
+async function runGate(io) {
+  const gate = await readGate(io.root);
+  if (gate === null) {
+    io.stdout("gate: none configured");
+    return 0;
+  }
+  const { slots } = await readGateConfig(gateConfigPath(io.andonHome));
+  const dir = gateSlotsDir(io.andonHome);
+  const stopper = listen();
+  try {
+    await mkdir7(dir, { recursive: true });
+    const holder = { project: dirname9(resolve7(io.root)), worktree: resolve7(io.cwd), pid: process.pid, started: new Date().toISOString() };
+    const waitStart = Date.now();
+    let taken = null;
+    let shown = null;
+    while (taken === null) {
+      const stop = stopper.stopped();
+      if (stop !== null) {
+        io.stdout(`gate: stopped by ${stop} while waiting for a slot`);
+        return STOP_CODE[stop];
+      }
+      const held = [];
+      for (let n = 1;n <= slots && taken === null; n++) {
+        const path = join15(dir, `${n}.json`);
+        let state = await readSlot(path);
+        if (isStale(state)) {
+          await reclaim(path);
+          state = await readSlot(path);
+        }
+        if (state.kind === "free") {
+          if (await tryTake(path, { ...holder, started: new Date().toISOString() }))
+            taken = { n, path };
+          else
+            held.push(`slot ${n}: (just taken)`);
+        } else
+          held.push(holderText(n, state));
+      }
+      if (taken !== null)
+        break;
+      const line = `gate: waiting for a slot (${held.length} of ${slots} held): ${held.join("; ")}`;
+      const key = held.join(`
+`);
+      if (key !== shown) {
+        io.stdout(line);
+        shown = key;
+      }
+      await Promise.race([sleep3(POLL_MS), stopper.next]);
+    }
+    const mine = parseGateHolder(await readFile12(taken.path, "utf8")) ?? holder;
+    let result = null;
+    try {
+      io.stdout(`gate: took slot ${taken.n} of ${slots} after ${duration2(Date.now() - waitStart)}`);
+      io.stdout(loadLine("start"));
+      const runStart = Date.now();
+      for (const cmd of gate) {
+        io.stdout(`gate: running: ${cmd}`);
+        const ran = await runCommand(cmd, io.cwd, stopper);
+        if (ran.kind === "stopped") {
+          result = { code: STOP_CODE[ran.stop], line: `gate: stopped by ${ran.stop} during: ${cmd}` };
+          break;
+        }
+        if (ran.code !== 0) {
+          result = { code: 1, line: `gate: failed: ${cmd} exited ${ran.code === null ? `on ${ran.signal ?? "a signal"}` : ran.code}` };
+          break;
+        }
+      }
+      result ??= { code: 0, line: `gate: green (${gate.length} command${gate.length === 1 ? "" : "s"} in ${duration2(Date.now() - runStart)})` };
+    } finally {
+      await release2(taken.path, mine);
+      io.stdout(loadLine("end"));
+    }
+    io.stdout(result.line);
+    return result.code;
+  } finally {
+    stopper.dispose();
+  }
 }
 
 // packages/cli/src/epic.ts
 import { lstat as lstat6 } from "fs/promises";
-import { dirname as dirname9, join as join15, relative as relative3, resolve as resolve8 } from "path";
+import { dirname as dirname11, join as join17, relative as relative3, resolve as resolve9 } from "path";
 
 // packages/cli/src/usage-claude.ts
-import { readFile as readFile11, readdir as readdir7, stat as stat5 } from "fs/promises";
-import { homedir as homedir3 } from "os";
-import { basename as basename5, dirname as dirname8, join as join14, resolve as resolve7 } from "path";
+import { readFile as readFile13, readdir as readdir7, stat as stat6 } from "fs/promises";
+import { homedir as homedir4 } from "os";
+import { basename as basename5, dirname as dirname10, join as join16, resolve as resolve8 } from "path";
 function transcriptRoot(env = process.env) {
   const config = env.CLAUDE_CONFIG_DIR;
-  const base = config !== undefined && config !== "" ? config : join14(env.HOME !== undefined && env.HOME !== "" ? env.HOME : homedir3(), ".claude");
-  return join14(base, "projects");
+  const base = config !== undefined && config !== "" ? config : join16(env.HOME !== undefined && env.HOME !== "" ? env.HOME : homedir4(), ".claude");
+  return join16(base, "projects");
 }
-var projectFolder = (dir) => resolve7(dir).replace(/[^A-Za-z0-9]/g, "-");
-var isRecord10 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var projectFolder = (dir) => resolve8(dir).replace(/[^A-Za-z0-9]/g, "-");
+var isRecord11 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 var count = (v) => typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
 
 class Tally {
@@ -6120,7 +6728,7 @@ class Tally {
       } catch {
         continue;
       }
-      if (!isRecord10(raw) || typeof raw.timestamp !== "string")
+      if (!isRecord11(raw) || typeof raw.timestamp !== "string")
         continue;
       const at = Date.parse(raw.timestamp);
       if (Number.isNaN(at))
@@ -6129,7 +6737,7 @@ class Tally {
       if (at < from || at > to)
         continue;
       const message = raw.message;
-      if (!isRecord10(message) || typeof message.id !== "string" || !isRecord10(message.usage))
+      if (!isRecord11(message) || typeof message.id !== "string" || !isRecord11(message.usage))
         continue;
       const u = message.usage;
       const seen = this.messages.get(message.id);
@@ -6174,9 +6782,9 @@ class Tally {
 }
 async function isFile(path) {
   try {
-    return (await stat5(path)).isFile();
+    return (await stat6(path)).isFile();
   } catch (e) {
-    if (isNotFound4(e))
+    if (isNotFound5(e))
       return false;
     throw e;
   }
@@ -6185,7 +6793,7 @@ async function dirsIn(path) {
   try {
     return (await readdir7(path, { withFileTypes: true })).filter((d) => d.isDirectory()).map((d) => d.name).sort();
   } catch (e) {
-    if (isNotFound4(e))
+    if (isNotFound5(e))
       return [];
     throw e;
   }
@@ -6197,8 +6805,8 @@ async function findAgentTranscript(root, repo, agentId) {
   const all = await dirsIn(root);
   const order = [...all.filter((p) => p === preferred), ...all.filter((p) => p !== preferred)];
   for (const project of order) {
-    for (const session of await dirsIn(join14(root, project))) {
-      const path = join14(root, project, session, "subagents", `agent-${agentId}.jsonl`);
+    for (const session of await dirsIn(join16(root, project))) {
+      const path = join16(root, project, session, "subagents", `agent-${agentId}.jsonl`);
       if (await isFile(path))
         return path;
     }
@@ -6206,14 +6814,14 @@ async function findAgentTranscript(root, repo, agentId) {
   return null;
 }
 var sessionTranscript = (agentTranscript) => {
-  const sessionDir = dirname8(dirname8(agentTranscript));
-  return join14(dirname8(sessionDir), `${basename5(sessionDir)}.jsonl`);
+  const sessionDir = dirname10(dirname10(agentTranscript));
+  return join16(dirname10(sessionDir), `${basename5(sessionDir)}.jsonl`);
 };
 async function readText3(path) {
   try {
-    return await readFile11(path, "utf8");
+    return await readFile13(path, "utf8");
   } catch (e) {
-    if (isNotFound4(e))
+    if (isNotFound5(e))
       return null;
     throw e;
   }
@@ -6276,14 +6884,14 @@ var EPIC_USAGE = {
   epicShow: "usage: epic show <slug>",
   epicAbandon: 'usage: epic abandon <slug> "<reason>" [--force] [--delete-branch]'
 };
-var usageReader = (io) => claudeUsageReader({ repo: dirname9(resolve8(io.root)), env: io.env ?? process.env });
+var usageReader = (io) => claudeUsageReader({ repo: dirname11(resolve9(io.root)), env: io.env ?? process.env });
 var WORKING2 = ["claimed", "spec", "build", "review", "approve"];
 async function pathExists(path) {
   try {
     await lstat6(path);
     return true;
   } catch (e) {
-    if (isNotFound4(e))
+    if (isNotFound5(e))
       return false;
     throw e;
   }
@@ -6292,7 +6900,7 @@ async function sameCommit(repo, a, b) {
   const [x, y] = await Promise.all([a, b].map((r) => runGit(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${r}^{commit}`], { what: "epic start" })));
   return x !== undefined && y !== undefined && x.code === 0 && y.code === 0 && x.out === y.out;
 }
-var worktreeOf = (repo, root, slug) => relative3(repo, join15(resolve8(root), ".worktrees", `epic-${slug}`));
+var worktreeOf = (repo, root, slug) => relative3(repo, join17(resolve9(root), ".worktrees", `epic-${slug}`));
 async function runEpic(rest, io, config) {
   const [sub, ...args] = rest;
   switch (sub) {
@@ -6319,7 +6927,7 @@ async function start(args, io, config) {
   const problem = await epicPlanProblem(io.root, slug);
   if (problem !== null)
     throw new Error(`epic start ${slug}: ${problem}`);
-  const repo = dirname9(resolve8(io.root));
+  const repo = dirname11(resolve9(io.root));
   const target = await resolveTarget(repo, mergeTarget(config));
   const input = parseEpicEventInput("epic.started", fields, { slug, target });
   const branch = epicBranch(slug);
@@ -6327,11 +6935,11 @@ async function start(args, io, config) {
   const setup = async () => {
     if (await branchExists(repo, branch))
       throw new Error(`epic start ${slug}: branch ${branch} already exists`);
-    if (await pathExists(join15(repo, worktree)))
+    if (await pathExists(join17(repo, worktree)))
       throw new Error(`epic start ${slug}: ${worktree} already exists`);
     const cleanup = async (deleteIt) => {
       const left = [];
-      if (await isDir(join15(repo, worktree))) {
+      if (await isDir(join17(repo, worktree))) {
         const w = await removeWorktree(repo, worktree);
         if (w !== null)
           left.push(`worktree ${worktree} (${w})`);
@@ -6465,11 +7073,11 @@ async function abandon(args, io) {
 `)[0] ?? ""})`);
     }
   }
-  const repo = dirname9(resolve8(io.root));
+  const repo = dirname11(resolve9(io.root));
   const worktree = worktreeOf(repo, io.root, a.slug);
   const branch = epicBranch(a.slug);
   let worktreeLeft = false;
-  if (await isDir(join15(repo, worktree))) {
+  if (await isDir(join17(repo, worktree))) {
     const why = await removeWorktree(repo, worktree);
     if (why !== null) {
       worktreeLeft = true;
@@ -6492,8 +7100,8 @@ async function abandon(args, io) {
 }
 
 // packages/cli/src/prune.ts
-import { lstat as lstat7, mkdir as mkdir7, rm as rm6 } from "fs/promises";
-import { dirname as dirname10, join as join16, resolve as resolve9 } from "path";
+import { lstat as lstat7, mkdir as mkdir8, rm as rm7 } from "fs/promises";
+import { dirname as dirname12, join as join18, resolve as resolve10 } from "path";
 var LOCK = ".events.lock";
 var IN_FLIGHT = `an event is in flight (${LOCK})`;
 var isSystemError = (e) => typeof e === "object" && e !== null && ("code" in e);
@@ -6504,7 +7112,7 @@ async function exists3(path) {
     await lstat7(path);
     return true;
   } catch (e) {
-    if (isNotFound4(e))
+    if (isNotFound5(e))
       return false;
     throw e;
   }
@@ -6514,7 +7122,7 @@ function epicFacts2(io, repo) {
   const read = async (slug) => {
     if (!isEpicSlug(slug))
       return null;
-    if (await exists3(join16(io.root, "jobs", "epics", slug))) {
+    if (await exists3(join18(io.root, "jobs", "epics", slug))) {
       try {
         const epic = await readLocalEpic(io.root, slug);
         return { state: epic.state, endedAt: epic.endedAt };
@@ -6540,7 +7148,7 @@ function epicFacts2(io, repo) {
   };
 }
 async function check(io, id, trees, hours, now, facts) {
-  if (await exists3(join16(io.root, "jobs", id, LOCK)))
+  if (await exists3(join18(io.root, "jobs", id, LOCK)))
     return { kind: "keep", reason: IN_FLIGHT };
   let job;
   try {
@@ -6569,9 +7177,9 @@ async function check(io, id, trees, hours, now, facts) {
   return { kind: "candidate", job, tree };
 }
 async function compareAndRemove(dir, same) {
-  const lock = join16(dir, LOCK);
+  const lock = join18(dir, LOCK);
   try {
-    await mkdir7(lock);
+    await mkdir8(lock);
   } catch (e) {
     if (typeof e === "object" && e !== null && "code" in e && e.code === "EEXIST")
       return { kind: "keep", reason: IN_FLIGHT };
@@ -6581,18 +7189,18 @@ async function compareAndRemove(dir, same) {
   try {
     equal = await same();
   } catch (e) {
-    await rm6(lock, { recursive: true, force: true });
+    await rm7(lock, { recursive: true, force: true });
     throw e;
   }
   if (!equal) {
-    await rm6(lock, { recursive: true, force: true });
+    await rm7(lock, { recursive: true, force: true });
     return { kind: "keep", reason: "differs from its archived tree" };
   }
-  await rm6(dir, { recursive: true });
+  await rm7(dir, { recursive: true });
   return { kind: "prune" };
 }
 async function checkEpic(io, slug, trees, hours, now) {
-  if (await exists3(join16(io.root, "jobs", "epics", slug, LOCK)))
+  if (await exists3(join18(io.root, "jobs", "epics", slug, LOCK)))
     return { kind: "keep", reason: IN_FLIGHT };
   let epic;
   try {
@@ -6613,7 +7221,7 @@ async function checkEpic(io, slug, trees, hours, now) {
   return { kind: "candidate", epic, tree };
 }
 async function pruneAll(io, settleAfterHours) {
-  const repo = dirname10(resolve9(io.root));
+  const repo = dirname12(resolve10(io.root));
   const now = (io.now ?? (() => new Date))();
   const trees = await archivedTrees(repo);
   const epicTrees = await archivedEpicTrees(repo);
@@ -6661,7 +7269,7 @@ async function pruneAll(io, settleAfterHours) {
 }
 
 // packages/cli/src/core.ts
-var usageReader2 = (io) => claudeUsageReader({ repo: dirname11(resolve10(io.root)), env: io.env ?? process.env });
+var usageReader2 = (io) => claudeUsageReader({ repo: dirname13(resolve11(io.root)), env: io.env ?? process.env });
 var USAGE = {
   claim: "usage: claim <slug> [brief=\u2026] [issue=\u2026] [maxRound=\u2026] [session=t3code:<environmentId>/<threadId>] [epic=<slug> [kind=member|sync|fix]]",
   event: "usage: event <id> <type> [field=value \u2026]",
@@ -6671,16 +7279,23 @@ var USAGE = {
   archive: "usage: archive <id> | --all [--force]",
   prune: "usage: prune",
   backlog: "usage: backlog",
+  gate: "usage: gate",
   ...EPIC_USAGE,
   all: "usage: claim <slug> [k=v \u2026] | event <id> <type> [k=v \u2026] | rebuild <id>|--all | show <id> | backlog"
 };
 async function dispatchCore(argv, io, usage = USAGE.all) {
   const [cmd, ...rest] = argv;
+  const andonHome = (io.env ?? process.env).ANDON_HOME;
   if (cmd === "doctor") {
-    const findings = await doctor(io.root);
+    const findings = await doctor(io.root, { andonHome });
     for (const f of findings)
       io.stdout(f.line);
     return findings.every((f) => f.ok) ? 0 : 1;
+  }
+  if (cmd === "gate") {
+    if (rest.length > 0)
+      throw new Error(USAGE.gate);
+    return runGate({ root: io.root, cwd: io.cwd ?? process.cwd(), andonHome, stdout: io.stdout });
   }
   if (cmd === "backlog") {
     if (rest.length > 0)
@@ -6689,7 +7304,7 @@ async function dispatchCore(argv, io, usage = USAGE.all) {
       io.stdout(line);
     return 0;
   }
-  const config = parseConfig(JSON.parse(await readFile12(join17(io.root, "config.json"), "utf8")));
+  const config = parseConfig(JSON.parse(await readFile14(join19(io.root, "config.json"), "utf8")));
   switch (cmd) {
     case "claim": {
       const [slug, ...kv] = rest;
@@ -6698,7 +7313,7 @@ async function dispatchCore(argv, io, usage = USAGE.all) {
       checkSlug(slug);
       const fields = parseFields(kv);
       checkClaim(slug, { fields, config });
-      const repo = dirname11(resolve10(io.root));
+      const repo = dirname13(resolve11(io.root));
       const epic = typeof fields.epic === "string" ? fields.epic : undefined;
       const target = epic === undefined ? await resolveTarget(repo, mergeTarget(config)) : await epicTarget(io.root, repo, epic);
       io.stdout((await claimJob(io.root, slug, { fields, config, target }, undefined, { archived: () => archivedIds(repo) })).id);
@@ -6794,17 +7409,17 @@ function parseArchive2(rest) {
 async function archiveOne(io, id, force) {
   if (!isJobId(id) && isEpicSlug(id)) {
     const epic = await readLocalEpic(io.root, id);
-    const outcome = await archiveEpic(dirname11(resolve10(io.root)), epic, force);
+    const outcome = await archiveEpic(dirname13(resolve11(io.root)), epic, force);
     io.stdout(outcome.kind === "archived" ? `archived epic ${id} ${outcome.commit.slice(0, 7)}` : `epic ${id}: already archived (unchanged)`);
     return 0;
   }
   const job = await readLocalJob(io.root, id);
-  const outcome = await archiveJob(dirname11(resolve10(io.root)), job, force);
+  const outcome = await archiveJob(dirname13(resolve11(io.root)), job, force);
   io.stdout(outcome.kind === "archived" ? `archived ${id} ${outcome.commit.slice(0, 7)}` : `${id}: already archived (unchanged)`);
   return 0;
 }
 async function archiveAll(io, force) {
-  const repo = dirname11(resolve10(io.root));
+  const repo = dirname13(resolve11(io.root));
   let archived = 0;
   let unchanged = 0;
   let skipped = 0;
@@ -6864,8 +7479,8 @@ async function guarded(io, body) {
 
 // packages/cli/src/install.ts
 import { createHash as createHash4 } from "crypto";
-import { mkdir as mkdir8, open as open3, readFile as readFile13, realpath as realpath4, rename as rename5, rm as rm7, unlink } from "fs/promises";
-import { basename as basename6, dirname as dirname12, join as join18, relative as relative4, resolve as resolve11, sep as sep4 } from "path";
+import { mkdir as mkdir9, open as open3, readFile as readFile15, realpath as realpath4, rename as rename5, rm as rm8, unlink as unlink2 } from "fs/promises";
+import { basename as basename6, dirname as dirname14, join as join20, relative as relative4, resolve as resolve12, sep as sep4 } from "path";
 async function eachLine(stream, line) {
   const decoder = new TextDecoder;
   let buf = "";
@@ -6909,8 +7524,21 @@ var DEFAULT_CONFIG = {
   schema: "factory/v1",
   reviewers: ["code"],
   maxRound: 2,
-  dashboard: { settleAfterHours: 24 }
+  dashboard: { settleAfterHours: 24 },
+  overlayReviewed: VERSION
 };
+var CUSTOMIZE_LINE = "run /factory customize to review these overlay notes against this project's overlay and test setup";
+function overlayNoteLines(upgrading, oldVersion, newVersion) {
+  if (upgrading === undefined)
+    return [];
+  const since = isReleaseVersion(oldVersion) ? oldVersion : null;
+  const upTo = isReleaseVersion(newVersion) ? newVersion : null;
+  const notes = upgradingNotes(parseUpgrading(upgrading), since, upTo);
+  if (notes.length === 0)
+    return [];
+  return [...notes.flatMap((n) => ["", ...n.text.split(`
+`)]), "", CUSTOMIZE_LINE];
+}
 var GITIGNORE_LINES = ["factory/jobs/", "factory/.lock/", "factory/.worktrees/"];
 var MANIFEST = "factory/managed.json";
 var CONFIG = "factory/config.json";
@@ -6928,9 +7556,9 @@ var manifestText = (m) => `${JSON.stringify(m, null, 2)}
 `;
 async function readOrNull(at) {
   try {
-    return await readFile13(at);
+    return await readFile15(at);
   } catch (e) {
-    if (isNotFound4(e))
+    if (isNotFound5(e))
       return null;
     throw e;
   }
@@ -6951,8 +7579,8 @@ async function place(repo, rel, cmd, managed) {
   return at;
 }
 async function writeAtomic(at, text) {
-  await mkdir8(dirname12(at), { recursive: true });
-  const tmp = join18(dirname12(at), `.${basename6(at)}.${process.pid}.${Date.now()}.factory-tmp`);
+  await mkdir9(dirname14(at), { recursive: true });
+  const tmp = join20(dirname14(at), `.${basename6(at)}.${process.pid}.${Date.now()}.factory-tmp`);
   const fh = await open3(tmp, "wx");
   try {
     await fh.writeFile(text, "utf8");
@@ -6963,7 +7591,7 @@ async function writeAtomic(at, text) {
   try {
     await rename5(tmp, at);
   } catch (e) {
-    await rm7(tmp, { force: true });
+    await rm8(tmp, { force: true });
     throw e;
   }
 }
@@ -7024,7 +7652,7 @@ async function planWrites(repo, files, cmd) {
   return { writes, existing };
 }
 async function init(root, opts) {
-  const repo = dirname12(resolve11(root));
+  const repo = dirname14(resolve12(root));
   const manifestAt = await place(repo, MANIFEST, "init", false);
   if (await readOrNull(manifestAt) !== null)
     throw new Error(`init: ${MANIFEST} exists: this project is installed, use upgrade`);
@@ -7057,7 +7685,7 @@ async function register(registry, repo, stdout) {
   }
 }
 async function upgrade(root, opts) {
-  const repo = dirname12(resolve11(root));
+  const repo = dirname14(resolve12(root));
   if (opts.commit === true) {
     const blocker = await commitBlocker(repo);
     if (blocker !== null)
@@ -7100,9 +7728,9 @@ async function upgrade(root, opts) {
     await writeAtomic(w.at, w.text);
   for (const d of deletes) {
     try {
-      await unlink(d.at);
+      await unlink2(d.at);
     } catch (e) {
-      if (!isNotFound4(e))
+      if (!isNotFound5(e))
         throw new Error(`upgrade: ${d.rel}: ${message4(e)}`);
     }
   }
@@ -7112,6 +7740,8 @@ async function upgrade(root, opts) {
     await writeAtomic(manifestAt, next);
   const summary = `upgraded factory ${old.version} -> ${VERSION}: ${writes.length} written, ${deletes.length} removed`;
   opts.stdout(summary);
+  for (const line of overlayNoteLines(files[UPGRADING_PATH], old.version, VERSION))
+    opts.stdout(line);
   const failed = await doctorFailure(repo, opts);
   if (failed !== null) {
     const byHand = opts.commit === true ? "; commit the upgraded files by hand once doctor passes" : "";
@@ -7131,7 +7761,7 @@ async function upgrade(root, opts) {
 }
 
 // packages/cli/src/service.ts
-import { dirname as dirname13, isAbsolute as isAbsolute3, join as join19 } from "path";
+import { dirname as dirname15, isAbsolute as isAbsolute3, join as join21 } from "path";
 var SERVICE_USAGE = "usage: service install [--tailnet]|uninstall|start|stop|restart|status|run";
 var LABEL = "dev.factory.andon";
 var UNIT = "andon.service";
@@ -7149,12 +7779,12 @@ class GetJsonError extends Error {
     this.status = status;
   }
 }
-var launchdPath = (home) => join19(home, "Library", "LaunchAgents", `${LABEL}.plist`);
+var launchdPath = (home) => join21(home, "Library", "LaunchAgents", `${LABEL}.plist`);
 function systemdPath(home, env) {
   const xdg = env.XDG_CONFIG_HOME;
-  return join19(xdg !== undefined && isAbsolute3(xdg) ? xdg : join19(home, ".config"), "systemd", "user", UNIT);
+  return join21(xdg !== undefined && isAbsolute3(xdg) ? xdg : join21(home, ".config"), "systemd", "user", UNIT);
 }
-var logPath2 = (home) => join19(home, ".andon", "service.log");
+var logPath2 = (home) => join21(home, ".andon", "service.log");
 var JOURNAL = `journalctl --user -u ${UNIT}`;
 async function manager(host) {
   if (host.platform === "darwin")
@@ -7194,7 +7824,7 @@ var SYSTEM_PATH = {
   systemd: ["/usr/local/bin", "/usr/bin", "/bin"]
 };
 function unitPathVar(kind, bun) {
-  return [...new Set([dirname13(bun), ...SYSTEM_PATH[kind]])].join(":");
+  return [...new Set([dirname15(bun), ...SYSTEM_PATH[kind]])].join(":");
 }
 function unitEnv(kind, spec) {
   const out = [["PATH", unitPathVar(kind, spec.bun)]];
@@ -7411,7 +8041,7 @@ ${r.stdout}`))
 }
 async function writeAndStart(host, m, spec, existed) {
   if (m.kind === "launchd") {
-    await host.fs.mkdir(dirname13(logPath2(host.home)));
+    await host.fs.mkdir(dirname15(logPath2(host.home)));
     await host.fs.write(m.unitPath, renderPlist(spec));
     if ((await unitState(host, m)).loaded)
       await bootout(host, m.uid);
@@ -7609,7 +8239,7 @@ function parse2(rest) {
   throw new Error(PEERS_USAGE);
 }
 var isUrl = (arg) => arg.includes("://");
-var isRecord11 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var isRecord12 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 var message5 = (e) => (e instanceof Error ? e.message : String(e)).split(`
 `)[0] ?? "";
 function tailnetPeerNames(stdout) {
@@ -7619,14 +8249,14 @@ function tailnetPeerNames(stdout) {
   } catch {
     return null;
   }
-  if (!isRecord11(v))
+  if (!isRecord12(v))
     return null;
   const peers = v.Peer;
-  if (!isRecord11(peers))
+  if (!isRecord12(peers))
     return [];
   const out = [];
   for (const p of Object.values(peers)) {
-    if (!isRecord11(p) || typeof p.DNSName !== "string")
+    if (!isRecord12(p) || typeof p.DNSName !== "string")
       continue;
     const name = p.DNSName.replace(/\.$/, "").toLowerCase();
     if (name !== "")
@@ -7676,10 +8306,10 @@ async function get2(host, url, path) {
   }
 }
 function reportedName(body) {
-  if (!isRecord11(body) || !Array.isArray(body.machines))
+  if (!isRecord12(body) || !Array.isArray(body.machines))
     return null;
   const first = body.machines[0];
-  if (!isRecord11(first) || typeof first.name !== "string" || !isMachineName(first.name))
+  if (!isRecord12(first) || typeof first.name !== "string" || !isMachineName(first.name))
     return null;
   return first.name;
 }
@@ -7689,10 +8319,10 @@ async function probe(host, url) {
   if (name === null)
     throw new Error(`peers: ${url} is not an Andon service (GET /machines is not { machines: [{ name, \u2026 }] }); nothing written`);
   const projects = await get2(host, url, "/projects?scope=local");
-  if (!isRecord11(projects) || !Array.isArray(projects.projects) || !projects.projects.every((p) => isRecord11(p) && typeof p.id === "string")) {
+  if (!isRecord12(projects) || !Array.isArray(projects.projects) || !projects.projects.every((p) => isRecord12(p) && typeof p.id === "string")) {
     throw new Error(`peers: ${url} is not an Andon service (GET /projects?scope=local is not { projects: [{ id, \u2026 }] }); nothing written`);
   }
-  if (!projects.projects.every((p) => isRecord11(p) && typeof p.machine === "string" && typeof p.id === "string" && !p.id.includes("@"))) {
+  if (!projects.projects.every((p) => isRecord12(p) && typeof p.machine === "string" && typeof p.id === "string" && !p.id.includes("@"))) {
     throw new Error(`peers: ${url} runs an Andon service from before peers (its projects carry no machine); ${UPGRADE2}, then add it again`);
   }
   return name;
@@ -7775,13 +8405,13 @@ async function peers(rest, io) {
 }
 
 // packages/cli/src/projects.ts
-import { stat as stat6 } from "fs/promises";
-import { dirname as dirname14, join as join20, resolve as resolve12, sep as sep5 } from "path";
+import { stat as stat7 } from "fs/promises";
+import { dirname as dirname16, join as join22, resolve as resolve13, sep as sep5 } from "path";
 var PROJECTS_USAGE = "usage: projects [prune [--dry-run] | remove <path>]";
 var code = (e) => typeof e === "object" && e !== null && ("code" in e) ? e.code : undefined;
 var fsProbe = async (path) => {
   try {
-    const s = await stat6(path);
+    const s = await stat7(path);
     return { dev: s.dev, dir: s.isDirectory() };
   } catch (e) {
     const c = code(e);
@@ -7793,27 +8423,27 @@ var fsProbe = async (path) => {
 async function rootState(root, probe) {
   if (await probe(root) === null)
     return "missing";
-  const factory = await probe(join20(root, "factory"));
+  const factory = await probe(join22(root, "factory"));
   return factory !== null && factory.dir ? "ok" : "not a factory project";
 }
 var VOLUME_PREFIXES = ["/Volumes", "/media", "/run/media", "/mnt"];
 function volumePrefix(root) {
-  const norm = resolve12(root);
+  const norm = resolve13(root);
   return VOLUME_PREFIXES.find((p) => norm.startsWith(p + sep5) && norm.length > p.length + 1) ?? null;
 }
 async function volumeUnmounted(root, probe) {
   const prefix = volumePrefix(root);
   if (prefix === null)
     return false;
-  let dir = resolve12(root);
+  let dir = resolve13(root);
   while (dir !== prefix) {
     const here = await probe(dir);
     if (here !== null) {
-      const parent = await probe(dirname14(dir));
+      const parent = await probe(dirname16(dir));
       if (parent !== null && parent.dev !== here.dev)
         return false;
     }
-    dir = dirname14(dir);
+    dir = dirname16(dir);
   }
   return true;
 }
@@ -7840,7 +8470,7 @@ async function projects(rest, io) {
   const probe = io.probe ?? fsProbe;
   const registry = await readRegistry(file);
   if (cmd.kind === "remove") {
-    const root = resolve12(io.cwd ?? process.cwd(), cmd.path);
+    const root = resolve13(io.cwd ?? process.cwd(), cmd.path);
     if (!registry.projects.some((p) => p.root === root)) {
       io.stdout(`not registered: ${root}`);
       return 0;
@@ -7939,6 +8569,12 @@ function run(argv, io, origin = SOURCE_ORIGIN) {
         throw new Error("service: no service host configured");
       return service(rest, await io.service(), serviceTree(origin));
     }
+    if (cmd === "gate") {
+      if (rest.length > 0)
+        throw new Error(USAGE2.gate);
+      const cwd = io.cwd ?? process.cwd();
+      return dispatchCore(argv, { ...io, root: join23(await mainCheckoutRoot(cwd), "factory"), cwd }, USAGE2.source);
+    }
     return dispatchCore(argv, io, USAGE2.source);
   });
 }
@@ -7946,10 +8582,10 @@ function run(argv, io, origin = SOURCE_ORIGIN) {
 // packages/cli/src/servicehost.ts
 import { randomUUID } from "crypto";
 import { existsSync as existsSync2 } from "fs";
-import { mkdir as mkdir9, open as open4, readFile as readFile14, realpath as realpath5, rename as rename6, rm as rm8 } from "fs/promises";
-import { homedir as homedir4, hostname as hostname3 } from "os";
-import { basename as basename7, dirname as dirname15, isAbsolute as isAbsolute4, join as join21 } from "path";
-var isNotFound5 = (e) => typeof e === "object" && e !== null && ("code" in e) && e.code === "ENOENT";
+import { mkdir as mkdir10, open as open4, readFile as readFile16, realpath as realpath5, rename as rename6, rm as rm9 } from "fs/promises";
+import { homedir as homedir5, hostname as hostname3 } from "os";
+import { basename as basename7, dirname as dirname17, isAbsolute as isAbsolute4, join as join24 } from "path";
+var isNotFound6 = (e) => typeof e === "object" && e !== null && ("code" in e) && e.code === "ENOENT";
 async function spawnRun(argv) {
   try {
     const p = Bun.spawn([...argv], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
@@ -7998,10 +8634,10 @@ async function factoryCommand(main, candidates, resolve = realpath5) {
   return main;
 }
 function unitTempPath(unit) {
-  return join21(dirname15(unit), `.${basename7(unit)}.${randomUUID()}.tmp`);
+  return join24(dirname17(unit), `.${basename7(unit)}.${randomUUID()}.tmp`);
 }
 async function writeUnitFile(unit, text, tmp = unitTempPath(unit)) {
-  await mkdir9(dirname15(unit), { recursive: true });
+  await mkdir10(dirname17(unit), { recursive: true });
   const fh = await open4(tmp, "wx", 420);
   try {
     try {
@@ -8012,7 +8648,7 @@ async function writeUnitFile(unit, text, tmp = unitTempPath(unit)) {
     }
     await rename6(tmp, unit);
   } catch (e) {
-    await rm8(tmp, { force: true });
+    await rm9(tmp, { force: true });
     throw e;
   }
 }
@@ -8032,14 +8668,14 @@ async function getJson(url, timeoutMs = 2000, transport = fetch) {
 }
 function systemdUser(uid, env) {
   const runtime = env.XDG_RUNTIME_DIR ?? `/run/user/${uid}`;
-  return existsSync2("/run/systemd/system") && Bun.which("systemctl") !== null && existsSync2(join21(runtime, "systemd", "private"));
+  return existsSync2("/run/systemd/system") && Bun.which("systemctl") !== null && existsSync2(join24(runtime, "systemd", "private"));
 }
 async function realServiceHost(stdout) {
   const env = process.env;
   const uid = process.getuid?.() ?? -1;
   return {
     platform: process.platform,
-    home: env.HOME !== undefined && isAbsolute4(env.HOME) ? env.HOME : homedir4(),
+    home: env.HOME !== undefined && isAbsolute4(env.HOME) ? env.HOME : homedir5(),
     uid,
     env,
     factory: await factoryCommand(Bun.main, [env._, Bun.which("factory")]),
@@ -8052,18 +8688,18 @@ async function realServiceHost(stdout) {
       exists: async (path) => existsSync2(path),
       read: async (path) => {
         try {
-          return await readFile14(path, "utf8");
+          return await readFile16(path, "utf8");
         } catch (e) {
-          if (isNotFound5(e))
+          if (isNotFound6(e))
             return null;
           throw e;
         }
       },
       write: (path, text) => writeUnitFile(path, text),
       mkdir: async (path) => {
-        await mkdir9(path, { recursive: true });
+        await mkdir10(path, { recursive: true });
       },
-      remove: (path) => rm8(path, { force: true })
+      remove: (path) => rm9(path, { force: true })
     },
     hostname: hostname3(),
     getJson: (url, timeoutMs) => getJson(url, timeoutMs),
@@ -8075,10 +8711,10 @@ async function realServiceHost(stdout) {
 
 // packages/cli/src/release-main.ts
 process.exitCode = await run(process.argv.slice(2), {
-  root: join22(process.cwd(), "factory"),
+  root: join25(process.cwd(), "factory"),
   registry: registryPath(process.env.ANDON_HOME),
   peers: peersPath(process.env.ANDON_HOME),
   stdout: (line) => console.log(line),
   stderr: (line) => console.error(line),
   service: () => realServiceHost((line) => console.log(line))
-}, { kind: "release", root: join22(import.meta.dir, ".."), files: bakedRelease(join22(import.meta.dir, "..")) });
+}, { kind: "release", root: join25(import.meta.dir, ".."), files: bakedRelease(join25(import.meta.dir, "..")) });

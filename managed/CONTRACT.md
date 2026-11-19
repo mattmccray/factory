@@ -1,4 +1,4 @@
-<!-- factory 0.7.0 · managed file, do not edit: it is replaced on upgrade. This is the installed copy of the factory/v1 contract -->
+<!-- factory 0.8.0 · managed file, do not edit: it is replaced on upgrade. This is the installed copy of the factory/v1 contract -->
 # Factory state contract — `factory/v1`
 
 The fixed interface between a factory run and anything that observes it (the dashboard today,
@@ -22,6 +22,8 @@ anything in this contract. The code that implements it is `packages/contract`.
 ```
 factory/
   CONTRACT.md                 # the installed copy of this contract (docs/contract/v1.md)
+  TESTING.md                  # the installed testing guide (docs/testing.md; managed)
+  UPGRADING.md                # the installed overlay notes (docs/upgrading.md; managed; see "Managed files")
   config.json                 # project settings the CLI and dashboard read (tracked)
   managed.json                # managed-file manifest: version + sha256 per file (tracked; optional)
   roles/<role>.md             # overlay: the project's rules for one role (tracked; optional)
@@ -34,6 +36,7 @@ factory/
     job.json                  # derived snapshot — what the board reads
     feature.md  rework-<k>.md # inputs written by the orchestrator
     conflict-<c>.md           # input written by the orchestrator: one per merge conflict
+    gate-<g>.md               # input written by the orchestrator: one per red gate sent back (gate.failed)
     spec.md  build.md  decision.md
     round-<N>/review-<key>.md # one per reviewer key in the round
     round-<N>/<key>/*         # that reviewer's supporting files, e.g. round-<N>/ui/*.png screenshots
@@ -58,6 +61,13 @@ it. *(Added within v1, additively: new files and dirs.)*
 target branch and its sha at the failed merge, the conflicting paths (`git diff --name-only
 --diff-filter=U`, taken before the merge is aborted), and `git merge`'s one-line summary.
 *(Added within v1, additively: a new input file.)*
+
+`gate-<g>.md` is written by the orchestrator right before it logs `gate.failed` (see
+"`events.jsonl`"), with `g` the job's `gateFailures` count plus 1 (1 or 2; a missing key counts
+as 0). It is the approver's `decision.md` whose first line is `REWORK`, copied verbatim: its
+`## Gate failure` section holds facts only (the failing command and its exit code, the failing
+tests and their first error lines, and the gate's load line). *(Added within v1, additively: a
+new input file.)*
 
 When archiving is on, `factory archive` also copies each `merged` or `abandoned` job to the
 orphan branch `factory/archive` in the same repo (see "Job archive"). That branch is history, not
@@ -129,7 +139,9 @@ reports each such number as a `note`.
 - `gate` — optional. The project's gate: an ordered, non-empty array of non-empty shell command
   strings. Agents run them in order from the worktree root, and the gate is green only when
   every command exits 0. There is no default: when `gate` is absent, no gate is configured, and
-  agents say so instead of inventing a command. The CLI only validates it; it never runs it.
+  agents say so instead of inventing a command. The CLI validates it, and `gate` (see "CLI") runs
+  it under a machine-wide gate slot; no other command runs it. *(Added within v1, additively: the
+  `gate` command runs it.)*
 - `merge` — optional. How a job lands; v1 holds only `target`, and any other key inside `merge`
   is an error. `merge.target` is the job's **target branch**, the branch it is based on and
   merges into: `"current"` (the default when `merge` or `merge.target` is absent) means the
@@ -165,6 +177,16 @@ reports each such number as a `note`.
   rendered into the role's managed agent file, so changing `roles` changes managed bytes and
   takes effect only after `factory upgrade` (the same as changing `reviewers`); until then the
   installed agents keep their old models, and `doctor` does not report that drift.
+- `overlayReviewed` — optional. The release whose overlay notes (`factory/UPGRADING.md`, see
+  "Managed files") the project last reviewed: a release version string `X.Y.Z` (three
+  dot-separated decimal numbers, no `v`), the form `managed.json`'s `version` uses. Anything else
+  (`"v0.8.0"`, `"0.8"`, an empty string, a number, `null`) is an error, reported in one line as
+  `config: overlayReviewed must be a release version string X.Y.Z (no "v")`. Absent means
+  nothing has been reviewed: every section counts as unreviewed. `factory init` writes it, set to
+  the installed version, only in the default config it writes when there is none; `/factory
+  customize` sets it to the installed version when it finishes reviewing the notes; `factory
+  upgrade` never writes it. *(Added within v1, additively: a new optional key; a CLI from before
+  it rejects a config that sets `overlayReviewed`, so upgrade first.)*
 
 Unknown keys are an error, and `factory doctor` enforces the same. Later versions add a
 tracker and further merge policy (inside `merge`) — additively.
@@ -241,6 +263,10 @@ A merge conflict adds the path of `<job dir>/conflict-<c>.md` to the builder's c
 in the message resuming the builder); the builder merges `base` into `factory/<id>` in the
 worktree as a merge commit (never a rebase or any history rewrite), resolves it, runs the gate,
 and adds a `## Conflict <c>` section to `build.md`. *(Added within v1, additively.)*
+A red gate sent back by the approver (`gate.failed`) adds the path of `<job dir>/gate-<g>.md` to
+the builder's card (or names it in the message resuming the builder); the builder fixes the
+failure, runs the gate, adds a `## Gate <g>` section to `build.md`, and commits. *(Added within
+v1, additively.)*
 
 **Per role.** Each role also reads its overlay, `factory/roles/<role>.md`, when it exists, and
 the project's instructions. "Writes" is the role's one file (the card's `write` path):
@@ -248,9 +274,9 @@ the project's instructions. "Writes" is the role's one file (the card's `write` 
 | role | reads | writes | first line |
 |---|---|---|---|
 | `spec-writer` | `feature.md`, any `rework-*.md`, the brief, the code | `<job dir>/spec.md` | `# <title>` (its H1 becomes `job.titled`) |
-| `builder` | `spec.md`, any `rework-*.md`, any `conflict-*.md`, the round's `review-*.md`, its own `build.md`, `config.json` (`gate`) | `<job dir>/build.md`, plus commits on `factory/<id>` in the worktree | `# Build — <id>` |
+| `builder` | `spec.md`, any `rework-*.md`, any `conflict-*.md`, any `gate-*.md`, the round's `review-*.md`, its own `build.md`, `config.json` (`gate`) | `<job dir>/build.md`, plus commits on `factory/<id>` in the worktree | `# Build — <id>` |
 | reviewer `<key>` | `spec.md`, `build.md`, the diff `<base>...factory/<id>`, `config.json` (`gate`), its previous `round-<N-1>/review-<key>.md` | `<job dir>/round-<N>/review-<key>.md` (and supporting files under `round-<N>/<key>/`) | `VERDICT: PASS` or `VERDICT: CHANGES` |
-| `approver` | `feature.md`, `spec.md`, `build.md`, any `rework-*.md`, any `conflict-*.md`, the brief, every `round-*/review-*.md`, `config.json`, the diff and log | `<job dir>/decision.md` | `APPROVE` or `ESCALATE` |
+| `approver` | `feature.md`, `spec.md`, `build.md`, any `rework-*.md`, any `conflict-*.md`, any `gate-*.md`, the brief, every `round-*/review-*.md`, `config.json`, the diff and log | `<job dir>/decision.md` | `APPROVE`, `ESCALATE`, or `REWORK` (a red gate with nothing else wrong; added within v1, additively) |
 
 The builder is the only role that changes code, and only in the job worktree. Reviewers and the
 approver may run commands there (the gate) but never edit or commit.
@@ -270,8 +296,8 @@ A non-normative design for runners other than Claude Code is in `docs/runners.md
 
 ## Managed files
 
-`factory/managed.json` lists the files the factory manages (the installed skill, agents, CLI, and
-contract) with the hash each had when it was installed, so `factory doctor` can tell an edited or
+`factory/managed.json` lists the files the factory manages (the installed skill, agents, CLI,
+contract, testing guide, and overlay notes) with the hash each had when it was installed, so `factory doctor` can tell an edited or
 missing managed file from a pristine one:
 
 ```json
@@ -312,8 +338,29 @@ The installed CLI and contract copy carry a stamp too, naming the same managed v
   `<!-- factory 0.1.0 · managed file, do not edit: it is replaced on upgrade. This is the installed copy of the factory/v1 contract -->`,
   followed by this document's text.
 
+- `factory/TESTING.md` (the testing guide, `docs/testing.md`) and `factory/UPGRADING.md` (the
+  overlay notes, `docs/upgrading.md`) each start with one HTML comment line naming the same
+  version and saying the file is managed and must not be edited, e.g.
+  `<!-- factory 0.1.0 · managed file, do not edit: it is replaced on upgrade. These are the overlay notes; … -->`,
+  followed by the source document's text. *(Added within v1, additively: two new managed files.)*
+
 As for the rendered documents, each stamp is covered by the file's hash, and the hash lives only
 in `managed.json`. `factory init` writes the manifest and `factory upgrade` rewrites it (see "CLI").
+
+### Overlay notes — `UPGRADING.md`
+
+The overlay notes say, per release, what a project's overlay or test setup should now check: a
+title and a preamble, then one `## ` section per release that has any, newest first; most
+releases add none. A section's heading is `## Unreleased` or `## vX.Y.Z (YYYY-MM-DD)`, as in
+`CHANGELOG.md`; each item in it is a bullet. Readers skip the stamp, the title, the preamble, and
+any `## ` section with another heading, and a section whose body is only whitespace counts as
+none. Sections compare by version, numerically; `## Unreleased` is newer than every released
+version (it is in an installed copy only when that copy was installed from an unreleased source
+tree, and `bun run release` stamps it with the release's version and date). A section is
+*unreviewed* when it is newer than `config.json`'s `overlayReviewed`, or always when that key is
+absent. `upgrade` prints the sections between two installs, `doctor` notes the unreviewed count,
+and `/factory customize` reviews them (see "CLI"). The parser and the comparison live once in
+`packages/contract`.
 
 ## `events.jsonl`
 
@@ -333,13 +380,14 @@ Plus the type's own fields:
 | `stage.entered` | `stage` (`spec`\|`build`\|`approve`) | moves the job to that stage |
 | `round.started` | `round`, `reviewers: string[]` (filled by the CLI from `config.reviewers` when omitted; the stored event always has it) | stage `review`; previous round (if any) moves to history; every listed reviewer `pending` |
 | `agent.started` | `role` (`spec-writer`\|`builder`\|`reviewer`\|`approver`), `key?` (reviewer key), `round?`, `name?` (agent name/id, e.g. `builder-019-…`) | opens a timing span |
-| `agent.finished` | same identity fields as its start, `verdict?`, `agentId?` (see "Usage" below), `usage?` (written by the CLI) | closes the span; a reviewer's `verdict` (`PASS`\|`CHANGES`) sets its chip only when its `round` is the current round and its `key` is one that round listed (any other finish closes its span and changes no chip); the approver's (`APPROVE`\|`ESCALATE`) sets `decision`; sets the span's `agentId` and `usage` |
+| `agent.finished` | same identity fields as its start, `verdict?`, `agentId?` (see "Usage" below), `usage?` (written by the CLI) | closes the span; a reviewer's `verdict` (`PASS`\|`CHANGES`) sets its chip only when its `round` is the current round and its `key` is one that round listed (any other finish closes its span and changes no chip); the approver's (`APPROVE`\|`ESCALATE`\|`REWORK`) sets `decision`; sets the span's `agentId` and `usage` |
 | `job.noted` | `note` | one-line card note |
 | `job.escalated` | `reason`, `orchestrator?` (written by the CLI; see "Usage") | stage `needs-human`; `note = reason`; `stoppedBy = "escalated"`, `stoppedFrom` = the stage it left; closes every still-open agent span at this `ts` with `verdict: null` |
 | `job.reworked` | `k`, `maxRound`, `session?` | stage `spec` when `stoppedFrom` (as it was before this event) is `spec` or `claimed` (the job stopped before anything was built), else stage `build`; clears `decision`; `reworks = k`; `note = ""`; `stoppedBy` and `stoppedFrom` = `null`; with `session`, sets `session` (without, keeps it) |
 | `job.human-approved` | `session?` | `decision = "APPROVE (human)"`; with `session`, sets `session` (without, keeps it) (idempotent: a repeat while `needs-human` is accepted; it changes nothing but `session`, when it carries one) |
 | `merge.failed` | `reason`, `orchestrator?` (written by the CLI) | stage `needs-human`; `note = reason`; `stoppedBy = "merge-failed"`; from `approve`, `stoppedFrom = "approve"` (from `needs-human`, after `job.human-approved`, `stoppedFrom` is unchanged) |
 | `merge.conflicted` | `reason` (non-empty; no other field) | stage `build`; `maxRound = round + 2` (the current `round`); `conflicts` + 1; `note = reason`; clears `decision`; clears any human approval (a later merge from `needs-human` needs a new `job.human-approved`); `stoppedBy`, `stoppedFrom`, `reworks`, and `session` unchanged; closes no agent span. *(Added within v1, additively.)* |
+| `gate.failed` | `reason` (non-empty; no other field) | stage `build`; `maxRound = round + 2` (the current `round`); `gateFailures` + 1; `note = reason`; clears `decision`; `stoppedBy`, `stoppedFrom`, `reworks`, `conflicts`, and `session` unchanged; closes no agent span. *(Added within v1, additively.)* |
 | `job.merged` | `sha`, `orchestrator?` (written by the CLI) | stage `merged`; `note = "merged <sha>"`; `endedAt = ts`; terminal |
 | `job.abandoned` | `reason` (non-empty), `orchestrator?` (written by the CLI) | stage `abandoned`; `note = reason`; `endedAt = ts`; closes every still-open agent span at this `ts` with `verdict: null`; terminal. *(Added within v1, additively.)* |
 
@@ -376,7 +424,9 @@ standalone job. *(Added within v1, additively: two new optional fields on `job.c
 
 `verdict` is never supplied by the orchestrator: the CLI reads it from the agent's file — the first
 non-empty line, trimmed, which must be exactly `VERDICT: PASS` or `VERDICT: CHANGES` for reviews,
-`APPROVE` or `ESCALATE` for decision.md — so the board can't disagree with the files.
+`APPROVE`, `ESCALATE`, or `REWORK` for decision.md — so the board can't disagree with the files.
+(`REWORK` added within v1, additively: the approver writes it only for a red gate with nothing
+else wrong, and only `gate.failed` acts on it.)
 
 **Usage.** The token spend of each agent span and of the orchestrator, recorded on the log at
 span close so it outlives the harness's transcripts, and so `rebuild` (and any re-projection,
@@ -437,7 +487,7 @@ pair with the same `name`; spans never overlap for one identity.
 | `spec` | `job.titled`, `stage.entered build`, `job.escalated`, `job.abandoned` (force only) |
 | `build` | `round.started` (round = previous + 1), `job.escalated`, `job.abandoned` (force only) |
 | `review` | `stage.entered build` (only if round < maxRound and the round is complete), `stage.entered approve` (round complete), `job.escalated`, `job.abandoned` (force only) |
-| `approve` | `job.escalated`, `job.merged`, `merge.failed`, `merge.conflicted` (at most 2 per job), `job.abandoned` (force only) |
+| `approve` | `job.escalated`, `job.merged`, `merge.failed`, `merge.conflicted` (at most 2 per job), `gate.failed` (only on the approver's `REWORK`; at most 2 per job), `job.abandoned` (force only) |
 | `needs-human` | `job.reworked` (enters `spec` when `stoppedFrom` is `spec` or `claimed`, else `build`), `job.abandoned`, `job.human-approved` → then `job.merged` \| `merge.failed` \| `merge.conflicted` (at most 2 per job) (a failed or conflicted merge resets the approval, so `job.human-approved` is needed again before the next `job.merged`) |
 | `merged` | nothing (terminal) |
 | `abandoned` | nothing (terminal) |
@@ -463,6 +513,21 @@ The limit is fixed in the contract, not a config key. The CLI derives the count 
 `maxRound` from the log alone; the event carries no number. After it, the job is in `build`:
 `round.started` takes round + 1, and `stage.entered build` from `review` is allowed up to round
 + 2. *(Added within v1, additively: a new event; no existing transition is tightened.)*
+
+`gate.failed` is allowed only from `approve`, and only when the last approver `agent.finished`
+since the job last entered `approve` (`stage.entered approve`) recorded `verdict: "REWORK"`; from
+`approve` with `APPROVE`, `ESCALATE`, or no decision, and from every other stage (including
+`needs-human` after a `job.human-approved`: a human-approved merge has no approver gate run), it
+is rejected. A job may log it at most **2** times (`GATE_FAILURE_LIMIT`), counted apart from
+`merge.conflicted`: when the log already has 2 `gate.failed` events, the next one is rejected
+with a one-line reason telling the orchestrator to log `job.escalated` instead (which is still
+accepted), for example `gate.failed refused: this job has already failed the gate 2 times (the
+limit is 2); log job.escalated instead`, and nothing is written. The limit is fixed in the
+contract, not a config key. The CLI reads the approver's decision from `decision.md` (on
+`agent.finished`), never from the caller, and derives the count and the new `maxRound` from the
+log alone; the event carries no number. After it, the job is in `build`: `round.started` takes
+round + 1, and `stage.entered build` from `review` is allowed up to round + 2. *(Added within v1,
+additively: a new event; no existing transition is tightened.)*
 
 `job.abandoned` is allowed from `needs-human` always, and from a working stage only when the
 caller passes **force**, an option of the transition check, not a field of the event: the event
@@ -493,7 +558,7 @@ see a partial file). Field-compatible with the pre-contract `job.json`, plus tim
   "stage": "review", "round": 2, "maxRound": 2,
   "reviews": { "security": "CHANGES", "ux": "PASS", "ui": "pending", "code": "PASS" },
   "history": [ { "round": 1, "reviews": { "security": "CHANGES", "ux": "PASS", "ui": "CHANGES", "code": "PASS" } } ],
-  "reworks": 0, "conflicts": 0, "decision": null, "note": "", "stoppedBy": null, "stoppedFrom": null,
+  "reworks": 0, "conflicts": 0, "gateFailures": 0, "decision": null, "note": "", "stoppedBy": null, "stoppedFrom": null,
   "brief": null, "issue": "M80",
   "session": { "app": "t3code", "environment": "env-1", "thread": "thread-A" },
   "epic": null, "kind": null,
@@ -539,6 +604,15 @@ see a partial file). Field-compatible with the pre-contract `job.json`, plus tim
   (at most 2: see "Transitions the CLI enforces"). Snapshots written by the CLI (`event`,
   `rebuild`) always carry the key, and `rebuild` derives it from the log; readers treat a missing
   key as `0` (a snapshot written before it, until a `rebuild`). *(Added within v1, additively.)*
+- `gateFailures` — the number of `gate.failed` events in the log, `0` when there are none (at
+  most 2: see "Transitions the CLI enforces"), counted apart from `conflicts`. Snapshots written
+  by the CLI (`event`, `rebuild`) always carry the key, and `rebuild` derives it from the log;
+  readers treat a missing key as `0` (a snapshot written before it, until a `rebuild`). *(Added
+  within v1, additively.)*
+- `decision` — the approver's last decision, `"APPROVE"`, `"ESCALATE"`, or `"REWORK"` (from
+  `decision.md` on its `agent.finished`), or `"APPROVE (human)"` after `job.human-approved`;
+  `null` before any, and after `job.reworked`, `merge.conflicted`, or `gate.failed` clears it.
+  (`"REWORK"` added within v1, additively.)
 - `stageEnteredAt` — when the current stage began (drives the card's live timer).
 - `stoppedBy` — why the job is (or last was) in `needs-human`: `"escalated"` (set by
   `job.escalated`) or `"merge-failed"` (set by `merge.failed`, also one logged while already in
@@ -547,7 +621,7 @@ see a partial file). Field-compatible with the pre-contract `job.json`, plus tim
   was in when it entered `needs-human`, or `null`. A `merge.failed` from `needs-human` leaves it
   unchanged. `job.reworked` reads `stoppedFrom` first (`spec` or `claimed` sends the job back to
   stage `spec`, any other value to `build`), then resets both fields to `null`; `job.human-approved`,
-  `merge.conflicted`, `job.merged`, and `job.abandoned` keep them. Snapshots written by the CLI always carry both keys; readers treat a
+  `merge.conflicted`, `gate.failed`, `job.merged`, and `job.abandoned` keep them. Snapshots written by the CLI always carry both keys; readers treat a
   missing key as `null` (a snapshot written before them, until a `rebuild` derives them from the
   log). *(Added within v1, additively.)*
 - `endedAt` — the `job.merged` or `job.abandoned` time, else `null`. A merged job is settled when
@@ -760,7 +834,8 @@ bun factory/cli.ts abandon <id> "<reason>" [--force] [--delete-branch]  # close 
 bun factory/cli.ts archive <id> | --all [--force]      # copy terminal jobs to the factory/archive branch
 bun factory/cli.ts prune                               # remove local job dirs already archived and settled
 bun factory/cli.ts backlog                             # read-only: the queued lines, explorations, and orphans, as plain text
-bun factory/cli.ts doctor                              # validate config.json, verify managed hashes, note duplicate job numbers, check epic plans
+bun factory/cli.ts doctor                              # validate config.json, report the gate slots, verify managed hashes, note unreviewed overlay notes, note duplicate job numbers, check epic plans
+bun factory/cli.ts gate                                # run the configured gate in the cwd under a machine-wide gate slot
 bun factory/cli.ts epic start <slug> [session=…]       # set up an epic: branch, worktree, epic.started
 bun factory/cli.ts epic event <slug> <type> [field=value …]  # validate, append, rebuild epic.json
 bun factory/cli.ts epic next <slug>                    # what the epic should do now
@@ -1063,6 +1138,47 @@ queued item with done-text appends ` — <done>`. Each of the item's abandoned a
 `abandoned: <text>`. Running and done work (ticked lines, `done` and `abandoned` briefs and plans)
 appears nowhere. *(Added within v1, additively: a new read-only command.)*
 
+`gate` runs the project's configured gate (`gate` in `config.json`) in the current directory (a
+job or epic worktree's root, or the repo root) while holding one of the machine's gate slots (see
+"Gate slots"), so at most `slots` full gates run at once on the machine, across every project. It
+takes no arguments: any argument is the usage error `usage: gate` (exit 1). It reads the **main
+checkout's** `factory/config.json`, never a worktree's: the installed CLI's factory root (its own
+directory) already is the main checkout's `factory/`; the source and release entries, run from any
+worktree, find the main checkout through git (the parent of `git rev-parse --git-common-dir`,
+resolved from the cwd), not `<cwd>/factory`, and refuse with a one-line reason outside a git
+checkout. In order:
+
+1. A missing or invalid `config.json` is a one-line reason, exit 1, before any slot is taken.
+   With no `gate` configured it prints `gate: none configured`, takes no slot, runs nothing, and
+   exits 0.
+2. It reads `$ANDON_HOME/gate.json`; an invalid file is a one-line `gate.json: <reason>`, exit 1,
+   before any slot is taken or command run.
+3. It takes the lowest free slot in 1..`slots`. A slot whose holder's PID no longer exists is
+   reclaimed at once. When every slot is held it waits, with no limit, polling, and prints one
+   line naming each holder, when the wait begins and again only when the set of holders changes:
+   `gate: waiting for a slot (<held> of <slots> held): slot <n>: <project> (worktree <worktree>, pid <pid>); …`.
+   A slot whose file is not yet a complete holder record is listed as `slot <n>: (holder being
+   written)`, and one taken by another run between the read and the take as `slot <n>: (just
+   taken)`.
+   On taking a slot it prints `gate: took slot <n> of <slots> after <wait>` (`<wait>` is `<s>s`
+   or `<m>m<ss>s`; `0s` when there was no wait), then
+   `gate: load <1-minute load average> on <cores> cores (start)` (`os.loadavg()[0]` to two
+   decimals, `os.cpus().length`).
+4. It runs the commands in order, each through the shell (`sh -c`) in its own process group, in
+   the current directory, printing `gate: running: <command>` before each; their stdout and stderr
+   pass through unchanged, and stdin is closed. After each command exits, any process left in its
+   group is stopped (SIGTERM, then SIGKILL after a short grace). It stops at the first command
+   that exits non-zero, without running the rest.
+5. It releases the slot (removes its slot file) and prints
+   `gate: load <load> on <cores> cores (end)`, then a final line: `gate: green (<n> commands in
+   <time>)` and exit 0, or `gate: failed: <command> exited <code>` (`exited on <signal>` when a
+   signal ended it) and exit 1.
+
+On SIGINT or SIGTERM it stops the running command's whole process group, releases its slot, prints
+`gate: stopped by <signal> during: <command>` (or `… while waiting for a slot`, with no slot to
+release), and exits 130 (SIGINT) or 143 (SIGTERM). Every line it prints itself goes to stdout and
+starts `gate: `; a rejection is one stderr line. *(Added within v1, additively: a new command.)*
+
 `doctor` writes nothing. It runs every check and reports every finding, one line per check
 (`ok`, `FAIL`, or `note`), rather than stopping at the first:
 
@@ -1083,25 +1199,40 @@ appears nowhere. *(Added within v1, additively: a new read-only command.)*
    never a failure (`ok    factory/epics/<slug>.md (draft)` when it has none). `done` and
    `abandoned` plans are skipped. A plan that isn't a regular file (a symlink) is a failure and is
    never read. *(Added within v1, additively.)*
+5. The machine's gate slot count, read from `$ANDON_HOME/gate.json` as `gate` reads it (see "Gate
+   slots"), reported right after the `config.json` line: `ok    gate slots: <N>`, with
+   ` (default)` appended when the file is missing (`ok    gate slots: 2 (default)`), or
+   `FAIL  gate.json: <reason>` when it is invalid. *(Added within v1, additively.)*
+6. The unreviewed overlay notes, after the managed-file lines: when `factory/UPGRADING.md` has
+   sections newer than `config.json`'s `overlayReviewed` (see "Overlay notes"), one line,
+   `note  overlay notes since v<overlayReviewed>: <n>; run /factory customize`, or, with no
+   `overlayReviewed`,
+   `note  overlay notes unreviewed (no overlayReviewed in config.json): <n>; run /factory customize`,
+   where `<n>` counts every section. It is never a failure. There is no line when the count is 0,
+   when there is no `factory/UPGRADING.md` (an older or unstamped install), when the file can't
+   be read inside the repo (the same containment rule as the hash checks), or when `config.json`
+   is invalid (its own `FAIL` covers that); a malformed `overlayReviewed` is that `config.json`
+   `FAIL`. *(Added within v1, additively.)*
 
 `doctor` exits 0 when nothing failed and 1 otherwise.
 
 The CLI's source is `packages/cli` (entry `src/main.ts`, linked onto the PATH as `factory` by
 `bun link` in `packages/cli`; the release bundle's entry is `src/release-main.ts`; run from the
-repo root, either finds the factory at `<cwd>/factory`).
+repo root, either finds the factory at `<cwd>/factory`, except `gate`, which finds the main
+checkout's through git).
 An installed copy that predates `doctor` gains it when the CLI is promoted.
 
 The installed `factory/cli.ts` is a single self-contained file (the source CLI bundled with its
 contract code), so it runs with `bun` alone, with no workspace packages or `node_modules`. It
 finds its factory root from its own location (its directory), and keeps the same commands
-(`claim`, `event`, `rebuild`, `show`, `abandon`, `archive`, `prune`, `backlog`, `doctor`, `epic`), value parsing, per-command usage lines, and exit codes as
+(`claim`, `event`, `rebuild`, `show`, `abandon`, `archive`, `prune`, `backlog`, `doctor`, `gate`, `epic`), value parsing, per-command usage lines, and exit codes as
 the source. The top-level usage line (printed for a missing or unknown command) differs: the
 installed CLI prints
 `usage: claim <slug> [k=v …] | event <id> <type> [k=v …] | rebuild <id>|--all | show <id> | backlog`, and the source CLI (and the
 release bundle's) prints that line followed by ` | doctor | init [--force] | upgrade [--force] [--commit] | --version`. Neither line lists
-`abandon`, `archive`, `prune`, or `epic`; each prints its own usage line for its usage errors. An
-installed copy that predates `abandon`, `archive`, `prune`, `claim`, `epic`, or `backlog` gains it when the
-CLI is promoted.
+`abandon`, `archive`, `prune`, `gate`, or `epic`; each prints its own usage line for its usage errors. An
+installed copy that predates `abandon`, `archive`, `prune`, `claim`, `epic`, `backlog`, or `gate` gains it when the
+CLI is promoted. *(Added within v1, additively: `gate` in the installed CLI.)*
 The same source always bundles to the same bytes. It does not offer `init`, `upgrade`,
 `projects`, or `--version`: `init` and `upgrade` run from the global `factory` command against
 a project, with the project root as the cwd, and `projects` works on the machine's Andon
@@ -1115,8 +1246,9 @@ and exit codes:
   from that clone.
 - **the release bundle**: the self-contained tree on this repo's `release` branch (built by
   `bun run release`; installed with `bun add -g github:mattmccray/factory#release`), which needs
-  only `bun`. The stamped installed CLI and contract are built into it, so `init` and `upgrade`
-  run with no source tree, no `bun build`, and no read of `docs/contract/v1.md`.
+  only `bun`. The stamped installed CLI, contract, testing guide, and overlay notes are built into
+  it (`managed/`), so `init` and `upgrade` run with no source tree, no `bun build`, and no read of
+  `docs/contract/v1.md`, `docs/testing.md`, or `docs/upgrading.md`.
 
 For the same version both install the same bytes: every managed file and `managed.json` are
 byte-identical. `factory --version` takes no arguments (any argument is a usage error,
@@ -1293,7 +1425,7 @@ directory, and nothing else:
 ```
 <id>/                       # one per archived job, named by its job id
   events.jsonl              # the log — readers re-project job.json from it
-  feature.md  rework-<k>.md  conflict-<c>.md  spec.md  build.md  decision.md
+  feature.md  rework-<k>.md  conflict-<c>.md  gate-<g>.md  spec.md  build.md  decision.md
   round-<N>/review-<key>.md
   round-<N>/<key>/*         # reviewers' supporting files (e.g. screenshots), byte for byte
 epics/<slug>/               # one per archived epic, named by its slug
@@ -1332,8 +1464,9 @@ never uses an index or a checkout. Pushing `factory/archive` is always a human d
 
 The **managed files** are the Claude Code render of the skill and agents
 (`.claude/skills/factory/{SKILL,explore}.md`, `.claude/agents/factory-<role>.md` for the fixed
-roles and each configured reviewer key), the installed CLI `factory/cli.ts`, and the installed
-contract `factory/CONTRACT.md`. Both commands plan every step before writing anything, so a
+roles and each configured reviewer key), the installed CLI `factory/cli.ts`, the installed
+contract `factory/CONTRACT.md`, the testing guide `factory/TESTING.md`, and the overlay notes
+`factory/UPGRADING.md`. Both commands plan every step before writing anything, so a
 refusal writes nothing. They write each file to a temp file and rename it into place, and they
 write `managed.json` last.
 
@@ -1341,8 +1474,11 @@ write `managed.json` last.
 
 - writes every managed file, then `factory/managed.json` listing exactly those files;
 - if `factory/config.json` is absent, writes the default
-  `{"schema":"factory/v1","reviewers":["code"],"maxRound":2,"dashboard":{"settleAfterHours":24}}`.
-  An existing `config.json` is never rewritten, and it must parse with the strict rules above;
+  `{"schema":"factory/v1","reviewers":["code"],"maxRound":2,"dashboard":{"settleAfterHours":24},"overlayReviewed":"<version>"}`,
+  where `<version>` is the installed version, so a fresh install has no unreviewed overlay notes
+  (two-space JSON, keys in that order). An existing `config.json` is never rewritten, and it must
+  parse with the strict rules above (so a config without `overlayReviewed` keeps none, and every
+  overlay note counts as unreviewed);
 - appends any of `factory/jobs/`, `factory/.lock/`, `factory/.worktrees/` missing from the
   project's `.gitignore` (creating it if needed). A line already present, with or without a
   leading `/` or trailing `/`, is not added again.
@@ -1410,12 +1546,22 @@ adds `commit the upgraded files by hand once doctor passes`. A refused upgrade o
 runs no doctor. `init` runs no doctor. *(Added within v1, additively: an upgrade that used to exit
 0 next to a failing doctor now exits 1.)*
 
+Right after its summary line, before doctor's lines, `upgrade` prints the overlay notes between
+the two installs: every non-empty section of the new release's `factory/UPGRADING.md` (see
+"Overlay notes") newer than the old version (`managed.json`'s `version`, read before it is
+replaced; an old version that isn't `X.Y.Z` counts as older than every section) and no newer than
+the new one (`## Unreleased` passes both bounds), newest first. Each section is printed as its
+lines, after one empty line; then one empty line and
+`run /factory customize to review these overlay notes against this project's overlay and test setup`.
+When no section qualifies, it prints nothing extra. These lines never fail the upgrade, and
+`--commit`'s line still comes last. *(Added within v1, additively: new informational output.)*
+
 `init` takes only `--force`, and `upgrade` takes `--force` and `--commit`, in either order, each at
 most once. Any other argument, or a repeated flag, is a usage error (`usage: init [--force]`,
 `usage: upgrade [--force] [--commit]`).
 
 Both exit 0 on success and print one summary line (plus, for `init`, the registration `note:`
-line when registering fails; for `upgrade`, doctor's lines after the summary; and for
+line when registering fails; for `upgrade`, any overlay notes and then doctor's lines after the summary; and for
 `upgrade --commit`, its commit line after those); on a refusal or usage error they exit 1 with
 a one-line reason that names the offending paths. An `upgrade` whose doctor fails also exits 1:
 the summary and doctor's lines on stdout, then the one doctor-failed line on stderr.
@@ -1484,6 +1630,39 @@ never edits it. A peer is reached as `tailscale serve` publishes it,
 `https://<machine>.<tailnet>.ts.net:<port>/` (see "`service`", `install --tailnet`). The parse,
 read, add, and remove helpers, and the machine-name derivation, are `packages/contract`
 (`peers.ts`). *(Added within v1, additively: a new file.)*
+
+## Gate slots
+
+The machine-wide gate queue (see "CLI", `gate`) lives beside the registry and the peers file,
+under `$ANDON_HOME` (`ANDON_HOME` defaults to `~/.andon`). *(Added within v1, additively: a new
+file and a new directory.)*
+
+- `$ANDON_HOME/gate.json` sets how many full gates may run at once on the machine:
+
+  ```json
+  { "slots": 2 }
+  ```
+
+  `slots` must be a positive integer. A missing file means 2. A file that is not JSON, is not an
+  object, has a `slots` that is missing, zero, negative, non-integer, or not a number, or has any
+  other key is invalid: a one-line `gate.json: <reason>` (`gate` refuses before taking a slot, and
+  `doctor` reports `FAIL  gate.json: <reason>`). It is edited by hand only: no command, environment
+  variable, or Andon setting writes or overrides it. Lowering `slots` takes effect as holders
+  finish, since only slots 1..`slots` are ever taken.
+- `$ANDON_HOME/gate-slots/` holds one file per held slot, `<n>.json` for slot `<n>`, created on
+  demand by `gate`. Each records its holder as one JSON object:
+  `{ "project": "<main checkout root>", "worktree": "<directory the gate runs in>", "pid": <pid>, "started": "<ISO time>" }`.
+  `gate` writes it complete to a temp file in the directory and hard-links it into place (which
+  fails when the slot is held), and removes it on every exit it can see (green, failing,
+  SIGINT, SIGTERM). A slot file whose `pid` no longer runs (a `gate` killed outright) is stale and
+  is removed by the next `gate` that finds it, under a per-slot `<n>.json.reclaim` directory lock.
+  A slot file that is not a complete holder record (not JSON, or missing or mistyped `project`,
+  `worktree`, `pid`, or `started`) counts as held while it is young, and is stale, reclaimed the
+  same way, once its modification time is more than 10 seconds old.
+  Only `gate` writes here; Andon does not read it.
+
+The parse and read helpers (`gateConfigPath`, `gateSlotsDir`, `readGateConfig`, and the holder
+record) are `packages/contract` (`gateslots.ts`).
 
 ## Andon service
 
@@ -1635,9 +1814,10 @@ carries `cache-control: no-store`. Every endpoint is `GET` (anything else is a 4
   built. For a job found only on `factory/archive`, `files` are its archived files, with the same
   paths (`jobs/<id>/…`), reading order, and text as the local copy had, led by the brief when the
   job names one that exists locally under `factory/briefs/`. The reading order is `feature.md`,
-  `spec.md`, `build.md`, the `rework-<k>.md` notes and then the `conflict-<c>.md` notes (each in
-  numeric order), `decision.md`, then each `round-<N>/` in numeric order. *(Added within v1,
-  additively: the `conflict-<c>.md` notes; every other file's order is unchanged.)*
+  `spec.md`, `build.md`, the `rework-<k>.md` notes, then the `conflict-<c>.md` notes, then the
+  `gate-<g>.md` notes (each in numeric order), `decision.md`, then each `round-<N>/` in numeric
+  order. *(Added within v1, additively: the `conflict-<c>.md` notes, then the `gate-<g>.md`
+  notes; every other file's order is unchanged.)*
 - `GET /projects/<pid>/epics/<slug>/docs` returns `{ files: [{ path, text }] }`: the epic's plan,
   then each member's brief in plan order, with paths relative to `factory/`. The slug is checked
   against the epic slug rule (`isEpicSlug`) before any path is built; a slug that fails it
@@ -2104,5 +2284,28 @@ These rules record how the code behaves today; they change no behavior.
   codes; the top-level usage lines gain ` | backlog`. The backlog parser moves from the Andon
   service into `@factory/contract` with its rules unchanged; the Andon service's endpoints, board
   counts, and events are unchanged. No event, snapshot field, config key, or transition changes.
+- **2026-11-18: `REWORK`, `gate.failed`, `gateFailures`, and `gate-<g>.md`.** Additive within v1
+  (the brief `gate-red-rework`'s contract call, approved by Matt on 2026-11-18): the third
+  approver decision value `REWORK` (decision.md's first line, read by the CLI on
+  `agent.finished`, which sets `decision = "REWORK"`), written only for a red gate with nothing
+  else wrong; the new event `gate.failed` (`reason` only), allowed only from `approve` while the
+  approver's decision since entering `approve` is `REWORK`, moving the job to `build` with
+  `maxRound = round + 2`, `note = reason`, and the decision cleared, and refused once the job has
+  2 (log `job.escalated` instead); the new `job.json` field `gateFailures` (default 0), counted
+  apart from `conflicts`; and the new orchestrator-written input `jobs/<id>/gate-<g>.md`, on the
+  builder's card, in the builder's and approver's reads, in the archive's layout, and in Andon's
+  job docs after the conflict notes. No existing transition changes; every existing
+  `events.jsonl` stays valid v1 and rebuilds to the same `job.json` plus `gateFailures: 0`.
+- **2026-11-18: the overlay notes and the testing guide.** Additive within v1 (the brief
+  `upgrade-overlay-notes`'s contract call, approved by Matt on 2026-11-18): two new managed
+  files, `factory/TESTING.md` and `factory/UPGRADING.md`, stamped, listed in `managed.json`,
+  written by `init` and `upgrade`, hash-checked by `doctor`, and baked into the release bundle;
+  the `UPGRADING.md` format ("Overlay notes"); the new optional `config.json` key
+  `overlayReviewed` (a release version `X.Y.Z`; absent means nothing reviewed), validated by
+  `parseConfig` and so by `doctor`; `init`'s default config gaining `overlayReviewed` at the
+  installed version (an existing config is still never rewritten); `upgrade` printing the overlay
+  notes between the old and new versions and a customize line after its summary; and `doctor`'s
+  informational `note` line counting the unreviewed notes, never a `FAIL`. No event, snapshot
+  field, or transition changes, and the installed CLI's commands and usage lines are unchanged.
 - **`config.json` is strict, so upgrade first.** A config that uses a newer v1 key needs a CLI that
   knows that key. Upgrade the managed files before adding the key to the overlay.
