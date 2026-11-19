@@ -230,7 +230,9 @@ describe('a service with no peers.json (AC3)', () => {
     expect((await get(`${s.url}/projects?scope=other`)).body).toEqual(all);
     const c = await connect(s.url, '?scope=local');
     await c.next((e) => e.event === 'machines');
-    expect(c.seen.map((e) => e.event)).toEqual(['projects', 'release', 'machines']);
+    // The connect events only: the setup's own file writes can reach the project watchers late and
+    // add a `board` or `backlog` event after these.
+    expect(c.seen.slice(0, 3).map((e) => e.event)).toEqual(['projects', 'release', 'machines']);
     expect(c.seen[0]?.data).toEqual(all);
     expect(c.seen[2]?.data).toEqual((await get(`${s.url}/machines`)).body);
     c.close();
