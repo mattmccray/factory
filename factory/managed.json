@@ -1,17 +1,19 @@
 {
   "schema": "factory/v1",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "files": {
-    ".claude/agents/factory-approver.md": "5be39fbd4ab92a9d94266cd9d27a8f645dfc1135af5a1e08d905b087eeb4d0c6",
-    ".claude/agents/factory-builder.md": "25629b9f04161cb3a40f807c71ae269ac27f6668c23c47105ea3070d6228ddc3",
-    ".claude/agents/factory-code.md": "2dce7fb26aec6431bb1bfe69b97f9bfd2a483784e83eccef2d068fc3f103cec1",
-    ".claude/agents/factory-contract.md": "8b188fcaed89551e86d585430c9ce7c857707e75c28e751a03d84b02deb1faf3",
-    ".claude/agents/factory-security.md": "123c9a444955ec84c2a296f2368e718e1c984f3b2bffc645cb91e433d660317f",
-    ".claude/agents/factory-spec-writer.md": "8aa069d8b7fe9d9dce50979542aec10dc11fb42dc297c7dcd2a1e3b01dd740f2",
-    ".claude/agents/factory-ui.md": "b3bba8af234747cb21411a0668f4eeac09ad300686b8081e488f44ea3b9c98c7",
-    ".claude/skills/factory/SKILL.md": "4795bfe963ae83177285770018c6aeb6923ba5d8d984bcef5915a350250150cb",
-    ".claude/skills/factory/explore.md": "194474cc133ffe27bb174433db26e0d3837a05a35eae135364bc86011c06b117",
-    "factory/CONTRACT.md": "c1941ab3456164db5e42560aa09045fe6d7a0a17f9a6e19150078a886a0f3474",
-    "factory/cli.ts": "8d5b720340150256eee0289e7af0b9f0ba6c82240e9c9524149214b24e398f1f"
+    ".claude/agents/factory-approver.md": "0182d72b7faa09a513d86ec3d7822f8e2a84b60762cd5e7c4cee68d0f43d2b65",
+    ".claude/agents/factory-builder.md": "9c1bb1dbc714e4248297088bdfb45e69471397b03a3286ee344f53e905073867",
+    ".claude/agents/factory-code.md": "f05c02d9ffd952774b52e96f457b0406df1a8d2c92d75c50d7b6f82cdce14750",
+    ".claude/agents/factory-contract.md": "a312c4dd8b8937209d1c8ac18cdde25f51d28efcaa3dbabef7334364f4ae93a5",
+    ".claude/agents/factory-security.md": "d0fe37fe807b83c5d1b80f663a6988a905c88ee3e6087edb1dca9f0975040e2b",
+    ".claude/agents/factory-spec-writer.md": "f39867ffd4fec6969727d5bee279209951c65ebbf3419cc4824ed7412824334a",
+    ".claude/agents/factory-ui.md": "1e0813360d7cb9cf4d906a3bdcc7c66cd0cfa0f433105d38c1a682992809a2a0",
+    ".claude/skills/factory/SKILL.md": "de3f256489916f327f48efc8f08e0a4ad5a012fd36a8bc3b0b7249af739ca3ca",
+    ".claude/skills/factory/explore.md": "7955eece18080a42f8f39a562d3bfa055f7bad842529b340b2f7df8a530f384a",
+    "factory/CONTRACT.md": "33630af81e84d238234edb69f3d1718255a3887498ded7b2bd9ffa302a325e15",
+    "factory/TESTING.md": "59ad324e94f0a2d4a4a95ae52f6a2ba04f44b1c8d74f865f775d417d91c90d39",
+    "factory/UPGRADING.md": "d459fcd8aeb7d595c9a36fb178536fcabc10699bfee50c3fa8b35660f3a2b29c",
+    "factory/cli.ts": "057b05ab454902e37b2fb0fde16ce38f1b816cd49e73ae099e5bd006d0f208e6"
   }
 }
