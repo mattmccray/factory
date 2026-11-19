@@ -14,6 +14,8 @@ with the new version and date.
 
 ## Unreleased
 
+## v0.8.0 (2026-11-18)
+
 - **Reviewers no longer run the full gate by default.** A reviewer runs targeted checks for the
   diff when build.md's latest Gate line is green on the exact commit under review, and runs
   `factory gate` itself only when it isn't; the approver always runs the full gate. Check each

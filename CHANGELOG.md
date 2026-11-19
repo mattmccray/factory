@@ -1,3 +1,16 @@
+## v0.8.0 (2026-11-18)
+
+### Added
+
+- CLI: run the gate through a machine-wide queue (096-gate-queue)
+- Contract: send a red gate at the approver back to the builder (097-gate-red-rework)
+- Skill: add test discipline to the managed role templates (098-test-discipline)
+- CLI: tell projects what to review in their overlay after an upgrade (099-upgrade-overlay-notes)
+
+### Fixed
+
+- Andon: assert only the connect events in the scope=local stream test
+
 ## v0.7.0 (2026-11-14)
 
 ### Added
