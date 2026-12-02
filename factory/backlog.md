@@ -9,3 +9,4 @@ One feature per line — what "done" looks like, not the history. Add lines with
 
 Lines are in dependency order. Fuzzy ones should go through `/factory explore` first.
 
+- [ ] Andon on Tiny JS 0.78, with a working, resizable mini view — Andon runs on Tiny JS v0.78, its no-param calls (shrink, expand, double-click, About's Escape) work, and the mini view resizes by width (240–640px) with a true height fit and three levels of detail — epic: factory/epics/andon-tinyjs-mini.md
