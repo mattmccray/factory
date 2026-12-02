@@ -283,17 +283,17 @@ export function shellMode(search: string): ShellMode {
   return new URLSearchParams(search).get('shell') === 'mac' ? 'mac' : 'browser';
 }
 
-/** What the page shows: the board, or (in the Mac app's Settings, About, or mini window) the
- *  settings, about, or mini view. */
-export type AppView = 'board' | 'settings' | 'about' | 'mini';
+/** What the page shows: the board, or (in the Mac app's Settings, About, or Ribbon window) the
+ *  settings, about, or Ribbon view. */
+export type AppView = 'board' | 'settings' | 'about' | 'ribbon';
 
 /** `?shell=mac&view=settings` is the settings view, `?shell=mac&view=about` the about view, and
- *  `?shell=mac&view=mini` mini mode's view; every other URL (a plain browser with any `view` too)
+ *  `?shell=mac&view=ribbon` the Ribbon's view; every other URL (a plain browser with any `view` too)
  *  is the board. */
 export function appView(search: string): AppView {
   if (shellMode(search) !== 'mac') return 'board';
   const view = new URLSearchParams(search).get('view');
-  if (view === 'settings' || view === 'about' || view === 'mini') return view;
+  if (view === 'settings' || view === 'about' || view === 'ribbon') return view;
   return 'board';
 }
 
@@ -318,11 +318,18 @@ export const INSPECTOR_EVENT = 'inspector';
 /** The event the Mac app pushes for File → New Exploration… and a project's right-click New
  *  Exploration… and Run Next: `{ action, project }`, a request the page checks (startwork.ts `startWorkPush`). */
 export const START_WORK_EVENT = 'startwork';
-/** The event the Mac app pushes to the main window when a mini view pill is clicked:
+/** The event the Mac app pushes to the main window when a Ribbon pill is clicked:
  *  `{ project, id }`, a request the page checks (widget.ts `openJobPush`), then selects that job. */
 export const OPEN_JOB_EVENT = 'openjob';
+/** The event the Mac app pushes to the main window when a project's name on the Ribbon is clicked:
+ *  `{ project }`, a request the page checks (widget.ts `openProjectPush`), then selects that project. */
+export const OPEN_PROJECT_EVENT = 'openproject';
+/** The event the Mac app pushes with the Ribbon's settings (ribbon.ts `RIBBON_EVENT`, named here
+ *  as a string so this module needs nothing from the Ribbon's): the Ribbon page and the Settings
+ *  window hear it. */
+const RIBBON_SETTINGS_EVENT = 'ribbon';
 /** Every event the pages subscribe to: tinyjs.json's api gate names each as `event.<name>`, in this order. */
-export const PUSHED_EVENTS: readonly string[] = [STATUS_BAR_EVENT, WHATS_NEW_EVENT, MERGED_EVENT, NEEDS_ME_EVENT, SETTLED_EVENT, BACKLOG_EVENT, SIDEBAR_EVENT, INSPECTOR_EVENT, START_WORK_EVENT, OPEN_JOB_EVENT];
+export const PUSHED_EVENTS: readonly string[] = [STATUS_BAR_EVENT, WHATS_NEW_EVENT, MERGED_EVENT, NEEDS_ME_EVENT, SETTLED_EVENT, BACKLOG_EVENT, SIDEBAR_EVENT, INSPECTOR_EVENT, START_WORK_EVENT, OPEN_JOB_EVENT, OPEN_PROJECT_EVENT, RIBBON_SETTINGS_EVENT];
 
 /** What the page does for a View menu event. */
 export type MenuEventAction = 'toggle-needs' | 'open-settled' | 'open-backlog' | 'toggle-sidebar' | 'toggle-inspector';
@@ -413,31 +420,6 @@ export function viewStateCaller(mode: ShellMode, host: unknown): ViewReporter | 
       if (r instanceof Promise) r.catch(() => undefined);
     } catch {
       // the Mac app couldn't take it: the labels stay as they were
-    }
-  };
-}
-
-// ---- the shrink button: enter mini mode ----
-
-/** The Mac app backend method the main window's shrink button calls (no params): enter mini mode. */
-export const ENTER_MINI_METHOD = 'enterMini';
-
-/**
- * How the main window's shrink button asks for mini mode: Tiny's backend call, found by narrowing
- * the page's `window.tiny` (passed in as `unknown`), only ever with ENTER_MINI_METHOD and no params.
- * A failed or refused call is ignored. Null in a browser, or when it isn't there (no button shows).
- */
-export function enterMiniCaller(mode: ShellMode, host: unknown): (() => void) | null {
-  if (mode !== 'mac' || !isRecord(host) || !isRecord(host.api)) return null;
-  const api = host.api;
-  const call = api.call;
-  if (typeof call !== 'function') return null;
-  return () => {
-    try {
-      const r: unknown = Reflect.apply(call, api, [ENTER_MINI_METHOD, null]);
-      if (r instanceof Promise) r.catch(() => undefined);
-    } catch {
-      // the Mac app couldn't take it: the full app stays
     }
   };
 }

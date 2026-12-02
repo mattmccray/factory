@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import config from '../vite.config';
 import { isRecord } from './job';
 import { PUSHED_EVENTS, START_WORK_EVENT, STATUS_BAR_EVENT, VIEW_STATE_METHOD, WHATS_NEW_EVENT } from './sidebar';
+import { RIBBON_EVENT } from './ribbon';
 
 const app = join(import.meta.dir, '..');
 
@@ -122,7 +123,7 @@ describe('Andon never writes job state (026 AC5)', () => {
     }
   });
 
-  test("the page calls the Mac app's backend in nine places only, each with its own fixed method names (032, 033, 035, 036, 040, 063, 065, 068, 076, 092, 100)", () => {
+  test("the page calls the Mac app's backend in nine places only, each with its own fixed method names (032, 033, 035, 036, 040, 063, 065, 068, 076, 092, 100, the Ribbon)", () => {
     // Every mention of Tiny's `api.call` (or a `'call'` key) across the page's sources.
     const hits: { file: string; hit: string }[] = [];
     for (const file of sources) {
@@ -134,11 +135,10 @@ describe('Andon never writes job state (026 AC5)', () => {
       { file: 'handoff.ts', hit: 'api.call' },
       { file: 'jobmenu.ts', hit: 'api.call' },
       { file: 'projectmenu.ts', hit: 'api.call' },
+      { file: 'ribbon.ts', hit: 'api.call' },
       { file: 'settings.ts', hit: 'api.call' },
-      { file: 'sidebar.ts', hit: 'api.call' },
-      { file: 'sidebar.ts', hit: 'api.call' }, // 100: the shrink button's enterMini
+      { file: 'sidebar.ts', hit: 'api.call' }, // the Ribbon: the shrink button's enterMini is gone
       { file: 'startwork.ts', hit: 'api.call' },
-      { file: 'widget.ts', hit: 'api.call' },
     ]);
     const text = read(join(import.meta.dir, 'projectmenu.ts'));
     // The one method name, fixed; the one call site passes it and a `{ project }` and nothing else.
@@ -155,22 +155,31 @@ describe('Andon never writes job state (026 AC5)', () => {
       "call, api, [SET_SETTING_METHOD, { key: 'statusBarHidden', value: hidden }]",
       "call, api, [SET_SETTING_METHOD, { key: 't3Handoff', value: mode }]",
       "call, api, [SET_SETTING_METHOD, { key: 'mergedHidden', value: hidden }]",
+      "call, api, [SET_SETTING_METHOD, { key: 'ribbonStyle', value: style }]",
+      "call, api, [SET_SETTING_METHOD, { key: 'ribbonAlign', value: align }]",
+      "call, api, [SET_SETTING_METHOD, { key: 'ribbonEdge', value: edge }]",
     ]);
-    // The mini view caller (092, 100): its three fixed method names, each call site passing one of
-    // them and only a pill's `{ project, job }`, nothing, or the page's `{ width, height }` (104); the board's job
-    // and epic menu methods with `{ project, job }`, `{ project, epic }`, or null (disarm); and Tiny's
-    // own window drag (`win.startDrag`, already in the gate), with no arguments.
-    const widget = read(join(import.meta.dir, 'widget.ts'));
-    expect(widget).toContain("export const OPEN_JOB_METHOD = 'openJob';");
-    expect(widget).toContain("export const SHOW_ANDON_METHOD = 'showAndon';");
-    expect(widget).toContain("export const FIT_WIDGET_METHOD = 'fitWidget';");
-    expect([...widget.matchAll(/Reflect\.apply\(([^;]*?)\)\)/g)].map((m) => m[1])).toEqual([
+    // The Ribbon's caller (brief andon-ribbon-page, decisions 6 and 8): its five fixed method names,
+    // each call site passing one of them and only `{ project, job }`, `{ project }`, nothing, or the
+    // window's `{ width, height }`; and the board's job and epic menu methods with `{ project, job }`,
+    // `{ project, epic }`, or null (disarm). Never a thread id, a link, or a path; no window drag.
+    const ribbon = read(join(import.meta.dir, 'ribbon.ts'));
+    expect(ribbon).toContain("export const OPEN_JOB_METHOD = 'openJob';");
+    expect(ribbon).toContain("export const SHOW_ANDON_METHOD = 'showAndon';");
+    expect(ribbon).toContain("export const OPEN_THREAD_METHOD = 'openThread';");
+    expect(ribbon).toContain("export const OPEN_PROJECT_METHOD = 'openProject';");
+    expect(ribbon).toContain("export const FIT_RIBBON_METHOD = 'fitRibbon';");
+    expect([...ribbon.matchAll(/Reflect\.apply\(([^;]*?)\)\)/g)].map((m) => m[1])).toEqual([
       'call, api, [OPEN_JOB_METHOD, { project, job }]',
+      'call, api, [OPEN_THREAD_METHOD, { project, job }]',
+      'call, api, [OPEN_PROJECT_METHOD, { project }]',
       'call, api, [SHOW_ANDON_METHOD, null]',
-      'call, api, [FIT_WIDGET_METHOD, { width, height }]',
+      'call, api, [FIT_RIBBON_METHOD, { width, height }]',
       "call, api, m === null ? [JOB_MENU_METHOD, null] : m.kind === 'job' ? [JOB_MENU_METHOD, { project: m.project, job: m.job }] : [EPIC_MENU_METHOD, { project: m.project, epic: m.epic }]",
     ]);
-    expect([...widget.matchAll(/Reflect\.apply\(([^;]*?)\);/g)].map((m) => m[1])).toEqual(['el.getAttribute, el, [name]', 'startDrag, win, []']);
+    expect(ribbon).not.toMatch(/startDrag|thread[_-]?id|threadId|https?:|\bpath\b\s*:/i);
+    const widget = read(join(import.meta.dir, 'widget.ts'));
+    expect([...widget.matchAll(/Reflect\.apply\(([^;]*?)\);/g)].map((m) => m[1])).toEqual(['el.getAttribute, el, [name]']);
     // The view-state reporter (063): its one fixed method name, and the one call site passes it and
     // only the three booleans. sidebar.ts's other Reflect.apply calls are the push subscriber's.
     const sidebar = read(join(import.meta.dir, 'sidebar.ts'));
@@ -180,10 +189,9 @@ describe('Andon never writes job state (026 AC5)', () => {
       'on, api, [event, fn]',
       'off, undefined, []',
       'call, api, [VIEW_STATE_METHOD, { needsMe, sidebarShown, inspectorOpen }]',
-      'call, api, [ENTER_MINI_METHOD, null]',
     ]);
-    // The shrink button's caller (100): its one fixed method name, with no params.
-    expect(sidebar).toContain("export const ENTER_MINI_METHOD = 'enterMini';");
+    // The shrink button's caller (100) is gone with mini mode (andon-ribbon-window).
+    expect(sidebar).not.toContain('ENTER_MINI_METHOD');
     // The hand-off caller (036): its one fixed method name, and the one call site passes it and the
     // request (a project id, a job id, an action, and a note: HandoffRequest), never a command.
     const handoff = read(join(import.meta.dir, 'handoff.ts'));
@@ -215,26 +223,29 @@ describe('Andon never writes job state (026 AC5)', () => {
     // No other file reaches Tiny's api object: only sidebar.ts's push subscriber reads `api.on`.
     for (const file of sources) {
       const name = file.slice(import.meta.dir.length + 1);
-      if (name === 'projectmenu.ts' || name === 'jobmenu.ts' || name === 'epicmenu.ts' || name === 'sidebar.ts' || name === 'settings.ts' || name === 'handoff.ts' || name === 'about.ts' || name === 'startwork.ts' || name === 'widget.ts') continue;
+      if (name === 'projectmenu.ts' || name === 'jobmenu.ts' || name === 'epicmenu.ts' || name === 'sidebar.ts' || name === 'settings.ts' || name === 'handoff.ts' || name === 'about.ts' || name === 'startwork.ts' || name === 'ribbon.ts') continue;
       expect({ file: name, hit: /\bhost\.api\b|\btiny\.api\b|\bapi\.on\b/.exec(read(file))?.[0] ?? null }).toEqual({ file: name, hit: null });
     }
   });
 
-  test("the page hears exactly the Mac app's pushed events its api gate names: statusbar and whatsnew (059), the View menu's (063), Show Backlog…'s (067), startwork (075), and openjob (092; deskwidget gone, 100)", () => {
+  test("the page hears exactly the Mac app's pushed events its api gate names: statusbar and whatsnew (059), the View menu's (063), Show Backlog…'s (067), startwork (075), openjob (092; deskwidget gone, 100), and openproject and ribbon (the Ribbon)", () => {
     expect(STATUS_BAR_EVENT).toBe('statusbar');
     expect(WHATS_NEW_EVENT).toBe('whatsnew');
     expect(START_WORK_EVENT).toBe('startwork');
-    expect(PUSHED_EVENTS).toEqual(['statusbar', 'whatsnew', 'merged', 'needsme', 'settled', 'backlog', 'sidebar', 'inspector', 'startwork', 'openjob']);
+    expect(PUSHED_EVENTS).toEqual(['statusbar', 'whatsnew', 'merged', 'needsme', 'settled', 'backlog', 'sidebar', 'inspector', 'startwork', 'openjob', 'openproject', 'ribbon']);
+    expect(PUSHED_EVENTS.at(-1)).toBe(RIBBON_EVENT);
     const tiny: unknown = JSON.parse(read(join(app, '..', 'andon', 'tinyjs.json')));
     const gate = isRecord(tiny) && isRecord(tiny.api) && Array.isArray(tiny.api.enable) ? tiny.api.enable : [];
     expect(gate.filter((e): e is string => typeof e === 'string' && e.startsWith('event.'))).toEqual(PUSHED_EVENTS.map((e) => `event.${e}`));
     expect(gate).toContain('event.whatsnew');
     // Every subscription goes through pushSubscriber with one of those names, in App.svelte only.
     const subs = [...read(join(import.meta.dir, 'App.svelte')).matchAll(/subscribe\?\.\((\w+),/g)].map((m) => m[1]);
-    expect(subs).toEqual(['STATUS_BAR_EVENT', 'WHATS_NEW_EVENT', 'MERGED_EVENT', 'NEEDS_ME_EVENT', 'SETTLED_EVENT', 'BACKLOG_EVENT', 'SIDEBAR_EVENT', 'INSPECTOR_EVENT', 'START_WORK_EVENT', 'OPEN_JOB_EVENT']);
-    // The Settings view hears the status bar and Merged column (no desk widget setting, 100); the mini page hears no event.
-    expect([...read(join(import.meta.dir, 'Settings.svelte')).matchAll(/subscribe\?\.\((\w+),/g)].map((m) => m[1])).toEqual(['STATUS_BAR_EVENT', 'MERGED_EVENT']);
-    expect(read(join(import.meta.dir, 'MiniView.svelte'))).not.toContain('pushSubscriber');
+    expect(subs).toEqual(['STATUS_BAR_EVENT', 'WHATS_NEW_EVENT', 'MERGED_EVENT', 'NEEDS_ME_EVENT', 'SETTLED_EVENT', 'BACKLOG_EVENT', 'SIDEBAR_EVENT', 'INSPECTOR_EVENT', 'START_WORK_EVENT', 'OPEN_JOB_EVENT', 'OPEN_PROJECT_EVENT']);
+    // The Settings view hears the status bar, the Merged column, and the Ribbon's settings (no desk
+    // widget setting, 100); the Ribbon hears only its settings (`ribbon`).
+    expect([...read(join(import.meta.dir, 'Settings.svelte')).matchAll(/subscribe\?\.\((\w+),/g)].map((m) => m[1])).toEqual(['STATUS_BAR_EVENT', 'MERGED_EVENT', 'RIBBON_EVENT']);
+    expect([...read(join(import.meta.dir, 'Ribbon.svelte')).matchAll(/subscribe\?\.\((\w+),/g)].map((m) => m[1])).toEqual(['RIBBON_EVENT']);
+    expect(existsSync(join(import.meta.dir, 'MiniView.svelte'))).toBe(false);
   });
 
   test('Fetcher stays path-only', () => {

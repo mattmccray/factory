@@ -65,6 +65,10 @@ export interface ContextItem {
   id?: string;
   label?: string;
   enabled?: boolean;
+  /** A checkmark (the Ribbon menu's choices). */
+  checked?: boolean;
+  /** ⌘ + this key, shown beside the label (the Ribbon menu's Turn Off Ribbon, ⇧⌘R). */
+  key?: string;
   separator?: boolean;
   submenu?: ContextItem[];
   /** A png path drawn beside the label (a menu item's `icon`, from Tiny JS 0.68.0). */

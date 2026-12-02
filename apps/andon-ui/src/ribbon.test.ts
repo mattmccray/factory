@@ -1,0 +1,529 @@
+import { describe, expect, test } from 'bun:test';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { HUB, LOCAL_FACTORY, LOCAL_NOTES, MINUTE, NOW, STUDIO_FACTORY, before, boardEvent, epic, machineEntry, machinesBody, streamJob, widgetEvents } from './fixtures';
+import { ALL, boardJobs } from './projects';
+import {
+  BATCH_MS,
+  FIT_RIBBON_METHOD,
+  FULL_PLAN,
+  NO_SIZE,
+  OPEN_JOB_METHOD,
+  OPEN_PROJECT_METHOD,
+  OPEN_THREAD_METHOD,
+  OVERLAY_GAP,
+  RIBBON_EVENT,
+  SETTLE_MS,
+  SHOW_ANDON_METHOD,
+  STRIP_HEIGHT,
+  batcher,
+  chipPills,
+  firstWords,
+  formKey,
+  forms,
+  layout,
+  overflowPlan,
+  overlayPlace,
+  ribbonCaller,
+  ribbonModel,
+  ribbonPush,
+  ribbonSettings,
+  shortMachine,
+  shortName,
+  sizer,
+  sizingPlan,
+  stripWidth,
+  waitText,
+  windowSize,
+} from './ribbon';
+import type { Item, Measure, Plan, ProjectChip, RibbonModel, Size, Timers } from './ribbon';
+import { appView } from './sidebar';
+import { applyEvent, emptyState } from './state';
+import type { UiState } from './state';
+import { MERGED_SHOW_MS, menuArmer, watchMerges, watchStart } from './widget';
+import type { MenuTarget, MergeWatch } from './widget';
+
+/** The state after the fleet's setup events and then `events`, applied as live.ts applies them. */
+function stream(...events: Array<[string, unknown]>): UiState {
+  let s = emptyState();
+  for (const [event, data] of [...widgetEvents(), ...events]) s = applyEvent(s, event, data);
+  return s;
+}
+
+/** An epic.json value as the stream sends it, with plan members in the given states. */
+const epicJson = (slug: string, title: string, states: string[]): Record<string, unknown> => ({
+  ...epic({ slug }),
+  title,
+  session: null,
+  members: states.map((state, i) => ({ slug: `m${i}`, after: [], state, job: null, stage: null, blockedOn: [] })),
+});
+
+const live = { online: true, now: NOW };
+
+describe('AC1: the view model', () => {
+  const s = stream(
+    [
+      'board',
+      boardEvent(
+        LOCAL_FACTORY.id,
+        [
+          streamJob('108-gate', 'needs-human', { title: 'Peer reconnect backoff', note: 'gate red', stoppedBy: 'escalated', stoppedFrom: 'build', stageEnteredAt: before(14 * MINUTE) }),
+          streamJob('109-b', 'build'),
+          streamJob('110-r', 'review', { round: 1 }),
+          streamJob('111-s', 'spec'),
+          streamJob('112-a', 'approve', { round: 1, epic: 'ribbon', kind: 'member' }),
+          streamJob('113-c', 'build', { epic: 'ribbon', kind: 'member' }),
+          streamJob('100-m', 'merged', { endedAt: before(0) }),
+        ],
+        [epicJson('ribbon', 'Andon Ribbon', ['merged', 'merged', 'running', 'running', 'queued'])],
+      ),
+    ],
+    ['board', boardEvent(LOCAL_NOTES.id, [streamJob('020-n', 'approve', { round: 1 })])],
+    ['board', boardEvent(STUDIO_FACTORY.id, [streamJob('081-x', 'needs-human', { note: 'approver escalated: the API changed shape', stoppedFrom: 'approve', stageEnteredAt: before(40 * MINUTE) }), streamJob('082-y', 'spec')])],
+    ['machines', machinesBody(machineEntry(HUB), machineEntry('studio'), machineEntry('mac-mini', 'down'))],
+  );
+  const m = ribbonModel(s, watchStart(), live);
+
+  test('needs-you chips lead, oldest first: project, job id, the first words of why, and the wait', () => {
+    expect(m.needs.map((n) => [n.name, n.job, n.reason, n.wait])).toEqual([
+      ['factory', '081-x', 'approver escalated: the API…', '40m'],
+      ['factory', '108-gate', 'gate red', '14m'],
+    ]);
+    expect(m.needs.map((n) => n.project)).toEqual([STUDIO_FACTORY.id, LOCAL_FACTORY.id]);
+    // its tooltip: the mini view's text plus the job's title, and the wait
+    expect(m.needs[1]?.tip).toBe('factory · 108-gate\nPeer reconnect backoff\nneeds you · gate red · waiting 14m');
+  });
+
+  test("then one chip per project with live work, in the listed projects' order, its non-needs-you pills in rank order", () => {
+    expect(m.projects.map((p) => [p.key, p.name, p.remote])).toEqual([
+      [LOCAL_FACTORY.id, 'factory', null],
+      [LOCAL_NOTES.id, 'notes', null],
+      [STUDIO_FACTORY.id, 'factory', 'studio'],
+    ]);
+    const factory = m.projects[0];
+    expect(factory?.items.map((i) => (i.kind === 'pill' ? `${i.pill.id}:${i.pill.tone}` : `epic:${i.epic.slug}`))).toEqual(['110-r:review', '109-b:build', '111-s:spec', 'epic:ribbon']);
+    expect(factory?.live).toBe(5);
+    // a needs-you job is its own chip, never a pill in its project's chip; a merged one already there at load never shows
+    expect(factory === undefined ? [] : chipPills(factory).map((p) => p.id)).not.toContain('108-gate');
+    expect(factory === undefined ? [] : chipPills(factory).map((p) => p.id)).not.toContain('100-m');
+  });
+
+  test('each epic is a bracket with "<merged>/<members>" progress, its members in rank order', () => {
+    const bracket = m.projects[0]?.items[3];
+    if (bracket?.kind !== 'epic') throw new Error('no bracket');
+    expect(bracket.epic.progress).toBe('2/5');
+    expect(bracket.epic.pills.map((p) => [p.id, p.tone])).toEqual([
+      ['112-a', 'approve'],
+      ['113-c', 'build'],
+    ]);
+    expect(bracket.epic.tip).toBe('factory · epic Andon Ribbon\n2 of 5 members merged · 2 live');
+    expect(bracket.epic.pills[0]?.tip).toBe('factory · 112-a · epic Andon Ribbon\n112-a\napprove · round 1');
+  });
+
+  test('then a "<machine> down" chip for each peer that is down', () => {
+    expect(m.off).toEqual([{ kind: 'off', key: 'down:mac-mini', text: 'mac-mini down' }]);
+    expect(layout(m, FULL_PLAN).map((i) => i.key)).toEqual([`need:${STUDIO_FACTORY.id}/081-x`, `need:${LOCAL_FACTORY.id}/108-gate`, `proj:${LOCAL_FACTORY.id}`, `proj:${LOCAL_NOTES.id}`, `proj:${STUDIO_FACTORY.id}`, 'off:down:mac-mini']);
+  });
+
+  test('a dropped connection yields only "Andon offline"; no board yields no chips', () => {
+    expect(ribbonModel(s, watchStart(), { online: false, now: NOW })).toEqual({ needs: [], projects: [], off: [{ kind: 'off', key: 'offline', text: 'Andon offline' }] });
+    expect(ribbonModel(emptyState(), watchStart(), live)).toEqual({ needs: [], projects: [], off: [] });
+    expect(layout(ribbonModel(emptyState(), watchStart(), live), FULL_PLAN)).toEqual([]);
+  });
+
+  test('a just-merged pill is green, then leaves after MERGED_SHOW_MS', () => {
+    const a = stream(['board', boardEvent(LOCAL_FACTORY.id, [streamJob('090-a', 'approve', { round: 1 })])]);
+    const b = applyEvent(a, 'board', boardEvent(LOCAL_FACTORY.id, [streamJob('090-a', 'merged', { round: 1, endedAt: before(0) })]));
+    let w: MergeWatch = watchMerges(watchStart(), boardJobs(a, ALL), 0);
+    w = watchMerges(w, boardJobs(b, ALL), 1000);
+    const green = ribbonModel(b, w, live).projects[0];
+    expect(green === undefined ? [] : chipPills(green).map((p) => [p.id, p.tone, p.fills])).toEqual([['090-a', 'merged', ['cur', 'cur', 'cur', 'cur']]]);
+    expect(green?.live).toBe(0);
+    expect(ribbonModel(b, watchMerges(w, boardJobs(b, ALL), 1000 + MERGED_SHOW_MS - 1), live).projects).toHaveLength(1);
+    expect(ribbonModel(b, watchMerges(w, boardJobs(b, ALL), 1000 + MERGED_SHOW_MS), live).projects).toEqual([]);
+  });
+
+  test('the text helpers: first words, the wait, short names', () => {
+    expect(firstWords('gate red')).toBe('gate red');
+    expect(firstWords('spec has 1 open question about scope')).toBe('spec has 1 open…');
+    expect(firstWords('x'.repeat(40))).toBe(`${'x'.repeat(27)}…`);
+    expect([waitText(30_000), waitText(14 * MINUTE), waitText(65 * MINUTE)]).toEqual(['0m', '14m', '1h05m']);
+    expect(['factory', 'aegis', 'minerva', 'brain-cli', 't3-code', 'solidcraft'].map(shortName)).toEqual(['fac', 'aegis', 'min', 'brain', 't3', 'sol']);
+    expect(shortMachine('mac-mini')).toBe('mini');
+  });
+});
+
+// ---- the overflow plan ----
+
+/** A model of `needs` needs-you jobs and projects with the given live job counts (ids p0, p1, …). */
+function synthetic(needs: number, lives: number[]): RibbonModel {
+  const projects: ProjectChip[] = lives.map((n, i) => ({ kind: 'project', key: `p${i}`, name: `project${i}`, remote: null, items: [], live: n }));
+  return {
+    needs: Array.from({ length: needs }, (_, i) => ({ kind: 'need', key: `p0/n${i}`, project: 'p0', name: 'project0', job: `n${i}`, reason: 'gate red', wait: '3m', since: i, tip: '' })),
+    projects,
+    off: [],
+  };
+}
+
+/** The test's widths: a needs-you chip 150 (100 without its reason, 80 short too), a project 20 per
+ *  live job plus 100 for its name (60 short), "+N projects" 40, "N need you" 60. */
+const measure: Measure = (i: Item) => {
+  switch (i.kind) {
+    case 'need':
+      return i.reason ? 150 : i.short ? 80 : 100;
+    case 'project':
+      return i.chip.live * 20 + (i.short ? 60 : 100);
+    case 'more':
+      return 40;
+    case 'needs':
+      return 60;
+    case 'off':
+      return 100;
+  }
+};
+
+const summary = (p: Plan): string => `${p.stage}${p.reason ? '' : ' -reason'}${p.short ? ' short' : ''}${p.hidden.length > 0 ? ` +${p.hidden.join(',')}` : ''}${p.merged ? ' merged' : ''}`;
+
+describe('AC2: the overflow plan', () => {
+  // three needs-you (450 / 300 / 240), projects p0 (3 live: 160/120), p1 (1: 120/80), p2 (2: 140/100)
+  const m = synthetic(3, [3, 1, 2]);
+  const steps = [870, 869, 720, 719, 540, 539, 500, 499, 400, 399, 280, 279, 220, 219, 100, 50];
+
+  test('narrowing walks the stages in order: fits, reasons dropped, short names, "+N projects" fewest live first, then "N need you" with projects back while they fit', () => {
+    expect(steps.map((w) => [w, summary(overflowPlan(m, w, measure))])).toEqual([
+      [870, '0'], // 450 + 420
+      [869, '1 -reason'], // 300 + 420
+      [720, '1 -reason'],
+      [719, '2 -reason short'], // 240 + 300
+      [540, '2 -reason short'],
+      [539, '3 -reason short +p1'], // 240 + 120 + 100 + 40: p1 has the fewest live jobs
+      [500, '3 -reason short +p1'],
+      [499, '3 -reason short +p1,p2'], // 240 + 120 + 40
+      [400, '3 -reason short +p1,p2'],
+      [399, '3 -reason short +p1,p2,p0'], // 240 + 40
+      [280, '3 -reason short +p1,p2,p0'],
+      [279, '4 -reason short +p1,p2 merged'], // 60 + 120 + 40: p0 came back
+      [220, '4 -reason short +p1,p2 merged'],
+      [219, '4 -reason short +p1,p2,p0 merged'], // 60 + 40
+      [100, '4 -reason short +p1,p2,p0 merged'],
+      [50, '4 -reason short +p1,p2,p0 merged'], // as small as it gets: never a second row
+    ]);
+  });
+
+  test('the plan never makes a strip wider than allowed while some plan fits, and widening walks back through the same states', () => {
+    const down: string[] = [];
+    const up: string[] = [];
+    for (let w = 800; w >= 100; w -= 1) {
+      const p = overflowPlan(m, w, measure);
+      const width = stripWidth(layout(m, p), measure);
+      if (width > w) expect({ w, stage: p.stage, hidden: p.hidden.length }).toEqual({ w, stage: 4, hidden: 3 }); // the smallest it gets
+      if (down.at(-1) !== summary(p)) down.push(summary(p));
+    }
+    for (let w = 100; w <= 800; w += 1) {
+      const p = overflowPlan(m, w, measure);
+      if (up.at(-1) !== summary(p)) up.push(summary(p));
+    }
+    expect(up).toEqual([...down].reverse());
+    // stages never go back down as the width narrows
+    expect(down.map((d) => Number(d[0]))).toEqual([...down.map((d) => Number(d[0]))].sort());
+  });
+
+  test('ties in live jobs move by project id; with no needs-you chips, stage 3 is the last', () => {
+    const tie = synthetic(0, [2, 2, 1]);
+    expect(overflowPlan(tie, 279, measure).hidden).toEqual(['p2']);
+    expect(overflowPlan(tie, 230, measure).hidden).toEqual(['p2', 'p0']);
+    expect(summary(overflowPlan(tie, 10, measure))).toBe('3 -reason short +p2,p0,p1');
+  });
+
+  test('the layout follows the plan: one chip per form, "+N projects" trailing, "N need you" leading; the measured forms cover every plan', () => {
+    const p = overflowPlan(m, 279, measure);
+    const items = layout(m, p);
+    expect(items.map((i) => i.kind)).toEqual(['needs', 'project', 'more']);
+    const keys = new Set(forms(m).map(formKey));
+    for (let w = 800; w >= 100; w -= 10) for (const i of layout(m, overflowPlan(m, w, measure))) expect({ w, form: formKey(i), known: keys.has(formKey(i)) }).toEqual({ w, form: formKey(i), known: true });
+  });
+});
+
+// ---- the sizing plan, the sizer, and the batcher ----
+
+/** A fake clock: timers fire only when the test advances it. */
+function fakeClock(): Timers & { advance(ms: number): void; pending(): number } {
+  let t = 0;
+  let seq = 0;
+  const timers = new Map<number, { at: number; fn: () => void }>();
+  return {
+    set(fn, ms) {
+      seq++;
+      timers.set(seq, { at: t + ms, fn });
+      return seq;
+    },
+    clear(h) {
+      if (typeof h === 'number') timers.delete(h);
+    },
+    advance(ms) {
+      const end = t + ms;
+      for (;;) {
+        const next = [...timers.entries()].filter(([, v]) => v.at <= end).sort((a, b) => a[1].at - b[1].at || a[0] - b[0])[0];
+        if (next === undefined) break;
+        timers.delete(next[0]);
+        t = next[1].at;
+        next[1].fn();
+      }
+      t = end;
+    },
+    pending: () => timers.size,
+  };
+}
+
+describe('AC3: grow early, shrink late', () => {
+  const small: Size = { width: 200, height: STRIP_HEIGHT };
+  const big: Size = { width: 400, height: STRIP_HEIGHT };
+
+  test('a larger size is asked before anything grows; a smaller one only after the shrink', () => {
+    expect(sizingPlan(small, big, false)).toEqual({ now: big, later: null });
+    expect(sizingPlan(big, small, false)).toEqual({ now: null, later: small });
+    // wider but shorter (a tooltip hid while a chip grew): the larger of each now, the next later
+    expect(sizingPlan({ width: 200, height: 80 }, big, false)).toEqual({ now: { width: 400, height: 80 }, later: big });
+    expect(sizingPlan(big, big, false)).toEqual({ now: null, later: null });
+    // an empty layout asks for nothing at all, after the chips shrank out
+    expect(sizingPlan(big, NO_SIZE, false)).toEqual({ now: null, later: NO_SIZE });
+    // instant (Reduced Motion): the next size at once, and only that
+    expect(sizingPlan(big, small, true)).toEqual({ now: small, later: null });
+    expect(sizingPlan(big, NO_SIZE, true)).toEqual({ now: NO_SIZE, later: null });
+  });
+
+  test('the sizer: the asked size is never below what shows at any step, and a new change cancels a pending shrink', () => {
+    const clock = fakeClock();
+    const asks: Size[] = [];
+    const s = sizer((x) => asks.push(x), clock);
+    s.update(big, 420);
+    expect(asks).toEqual([big]); // grown before the chips grow in
+    s.update(small, 420);
+    expect(asks).toEqual([big]); // the chips are still shrinking: the window stays
+    clock.advance(420 + SETTLE_MS - 1);
+    expect(asks).toEqual([big]);
+    clock.advance(1);
+    expect(asks).toEqual([big, small]); // the shrink finished
+    s.update(NO_SIZE, 420);
+    s.update({ width: 300, height: STRIP_HEIGHT }, 420); // a job came back mid-shrink
+    expect(asks).toEqual([big, small, { width: 300, height: STRIP_HEIGHT }]);
+    clock.advance(1000);
+    expect(asks).toHaveLength(3);
+    s.update(NO_SIZE, 420);
+    clock.advance(460);
+    expect(asks.at(-1)).toEqual(NO_SIZE); // nothing to show: the window hides
+    expect(s.asked()).toEqual(NO_SIZE);
+  });
+
+  test('Reduced Motion: the change and its single ask are immediate', () => {
+    const clock = fakeClock();
+    const asks: Size[] = [];
+    const s = sizer((x) => asks.push(x), clock);
+    s.update(big, 0);
+    s.update(small, 0);
+    expect(asks).toEqual([big, small]);
+    expect(clock.pending()).toBe(0);
+  });
+
+  test('a tooltip or drop-down adds its borrowed height, released when it hides; nothing to show is { width: 0, height: 0 }', () => {
+    expect(windowSize(300, null, 1440)).toEqual({ width: 312, height: STRIP_HEIGHT });
+    expect(windowSize(300, { width: 180, height: 50 }, 1440)).toEqual({ width: 312, height: STRIP_HEIGHT + 50 + OVERLAY_GAP });
+    expect(windowSize(100, { width: 220, height: 50 }, 1440)).toEqual({ width: 232, height: STRIP_HEIGHT + 50 + OVERLAY_GAP }); // a tooltip wider than the strip
+    expect(windowSize(100, { width: 2000, height: 50 }, 1440).width).toBe(1440);
+    expect(windowSize(0, null, 1440)).toEqual(NO_SIZE);
+    const clock = fakeClock();
+    const asks: Size[] = [];
+    const s = sizer((x) => asks.push(x), clock);
+    s.update(windowSize(300, null, 1440), 0);
+    s.update(windowSize(300, { width: 180, height: 50 }, 1440), 0); // the tooltip shows
+    s.update(windowSize(300, null, 1440), 0); // and hides
+    expect(asks.map((a) => a.height)).toEqual([STRIP_HEIGHT, STRIP_HEIGHT + 60, STRIP_HEIGHT]);
+  });
+
+  test('a tooltip sits below the strip at the top edge and above it at the bottom edge, inside the window', () => {
+    const win = { width: 400, height: STRIP_HEIGHT + 60 };
+    const panel = { width: 120, height: 50 };
+    expect(overlayPlace({ x: 100, width: 20 }, panel, win, 'top')).toEqual({ x: 50, y: STRIP_HEIGHT + OVERLAY_GAP / 2 });
+    expect(overlayPlace({ x: 100, width: 20 }, panel, win, 'bottom')).toEqual({ x: 50, y: 5 });
+    expect(overlayPlace({ x: 0, width: 20 }, panel, win, 'top').x).toBe(2);
+    expect(overlayPlace({ x: 390, width: 10 }, panel, win, 'top').x).toBe(400 - 120 - 2);
+  });
+});
+
+describe('AC4: batching', () => {
+  test('three changes within the window make one layout change and one size ask; a change after it starts a new batch', () => {
+    const clock = fakeClock();
+    const asks: Size[] = [];
+    const s = sizer((x) => asks.push(x), clock);
+    let width = 100;
+    let layouts = 0;
+    const b = batcher(BATCH_MS, clock, () => {
+      layouts++;
+      s.update({ width, height: STRIP_HEIGHT }, 420);
+    });
+    b.push();
+    width = 140;
+    clock.advance(50);
+    b.push();
+    width = 180;
+    clock.advance(50);
+    b.push();
+    width = 220;
+    expect(layouts).toBe(0);
+    clock.advance(BATCH_MS - 100);
+    expect([layouts, asks]).toEqual([1, [{ width: 220, height: STRIP_HEIGHT }]]);
+    b.push();
+    width = 260;
+    clock.advance(BATCH_MS);
+    expect([layouts, asks.length]).toEqual([2, 2]);
+    b.push();
+    b.stop();
+    clock.advance(1000);
+    expect(layouts).toBe(2);
+  });
+});
+
+describe('AC5: the settings', () => {
+  test('read from the query; missing or invalid values give Capsules, center, top, and the viewport width', () => {
+    expect(ribbonSettings('?shell=mac&view=ribbon&style=bare&align=right&edge=bottom&width=1512', 900)).toEqual({ style: 'bare', align: 'right', edge: 'bottom', width: 1512 });
+    expect(ribbonSettings('?shell=mac&view=ribbon', 1280.4)).toEqual({ style: 'capsules', align: 'center', edge: 'top', width: 1280 });
+    expect(ribbonSettings('?style=Bare&align=middle&edge=left&width=-3', 800)).toEqual({ style: 'capsules', align: 'center', edge: 'top', width: 800 });
+    for (const w of ['', 'abc', '0', '12px', 'NaN', 'Infinity', '1e9']) expect({ w, width: ribbonSettings(`?width=${w}`, 640).width }).toEqual({ w, width: 640 });
+  });
+
+  test('a valid ribbon push replaces them; an invalid one is ignored', () => {
+    expect(RIBBON_EVENT).toBe('ribbon');
+    expect(ribbonPush({ style: 'bare', align: 'left', edge: 'bottom', width: 1024 })).toEqual({ style: 'bare', align: 'left', edge: 'bottom', width: 1024 });
+    for (const d of [null, 'bare', {}, { style: 'bare' }, { style: 'glass', align: 'left', edge: 'top', width: 1 }, { style: 'bare', align: 'left', edge: 'side', width: 1 }, { style: 'bare', align: 'left', edge: 'top', width: '1024' }, { style: 'bare', align: 'left', edge: 'top', width: 0 }, { style: 'bare', align: 'left', edge: 'top', width: 1024, extra: 1 }]) {
+      expect({ d, s: ribbonPush(d) }).toEqual({ d, s: null });
+    }
+    const view = readFileSync(join(import.meta.dir, 'Ribbon.svelte'), 'utf8');
+    expect(view).toContain('const offRibbon = subscribe?.(RIBBON_EVENT, (data) => {');
+    expect(view).toContain('if (next !== null) settings = next;');
+  });
+
+  test('?shell=mac&view=ribbon is the Ribbon; a browser with view=ribbon is the board; view=mini no longer mounts a mini view', () => {
+    for (const q of ['?shell=mac&view=ribbon', '?view=ribbon&shell=mac', '?shell=mac&view=ribbon&style=bare']) expect({ q, v: appView(q) }).toEqual({ q, v: 'ribbon' });
+    for (const q of ['?view=ribbon', '?shell=browser&view=ribbon', '?shell=mac&view=mini', '?shell=mac&view=Ribbon']) expect({ q, v: appView(q) }).toEqual({ q, v: 'board' });
+    const main = readFileSync(join(import.meta.dir, '..', 'main.ts'), 'utf8');
+    expect(main).toContain("view === 'ribbon' ? Ribbon : App");
+    expect(main).not.toContain('MiniView');
+  });
+});
+
+describe('AC6: the caller', () => {
+  test('a pill, a needs-you chip, a project name, a double-click on empty glass, and the fit send exactly their method and payload', () => {
+    expect([OPEN_JOB_METHOD, OPEN_THREAD_METHOD, OPEN_PROJECT_METHOD, SHOW_ANDON_METHOD, FIT_RIBBON_METHOD]).toEqual(['openJob', 'openThread', 'openProject', 'showAndon', 'fitRibbon']);
+    const calls: unknown[][] = [];
+    const api = ribbonCaller('mac', { api: { call: async (method: string, params: unknown) => void calls.push([method, params]) } });
+    api?.openJob('p1', '090-a');
+    api?.openThread('p1', '108-gate');
+    api?.openProject('p1');
+    api?.showAndon();
+    api?.fit(412, 30);
+    expect(calls).toEqual([
+      ['openJob', { project: 'p1', job: '090-a' }],
+      ['openThread', { project: 'p1', job: '108-gate' }],
+      ['openProject', { project: 'p1' }],
+      ['showAndon', null],
+      ['fitRibbon', { width: 412, height: 30 }],
+    ]);
+  });
+
+  test('the right-click armer: a pill or needs-you chip arms jobMenu, a bracket epicMenu, empty glass jobMenu null', () => {
+    const calls: unknown[][] = [];
+    const api = ribbonCaller('mac', { api: { call: async (method: string, params: unknown) => void calls.push([method, params]) } });
+    const el = (attrs: Record<string, string>): { closest(sel: string): unknown } => ({
+      closest: (sel) => {
+        const name = /^\[([\w-]+)\]$/.exec(sel)?.[1] ?? '';
+        return Object.hasOwn(attrs, name) ? { getAttribute: (n: string) => attrs[n] ?? null } : null;
+      },
+    });
+    const arm = menuArmer((m: MenuTarget) => api?.menu(m));
+    arm.point(el({ 'data-job-menu': '090-a', 'data-job-menu-project': 'p1' })); // a pill
+    arm.point(el({ 'data-job-menu': '108-gate', 'data-job-menu-project': 'p1' })); // a needs-you chip
+    arm.point(el({ 'data-epic-menu': 'ribbon', 'data-epic-menu-project': 'p1' })); // a bracket
+    arm.point(el({})); // empty glass
+    expect(calls).toEqual([
+      ['jobMenu', { project: 'p1', job: '090-a' }],
+      ['jobMenu', { project: 'p1', job: '108-gate' }],
+      ['epicMenu', { project: 'p1', epic: 'ribbon' }],
+      ['jobMenu', null],
+    ]);
+  });
+
+  test('null in a browser, or without Tiny; a refused or failing call is ignored', async () => {
+    const host = { api: { call: async () => true } };
+    expect(ribbonCaller('browser', host)).toBeNull();
+    for (const h of [undefined, null, {}, { api: null }, { api: {} }, { api: { call: 'x' } }]) expect(ribbonCaller('mac', h)).toBeNull();
+    for (const call of [() => Promise.reject(new Error('denied')), () => {
+      throw new Error('gone');
+    }]) {
+      const api = ribbonCaller('mac', { api: { call } });
+      expect(() => {
+        api?.openJob('a', 'b');
+        api?.openThread('a', 'b');
+        api?.openProject('a');
+        api?.showAndon();
+        api?.fit(1, 1);
+        api?.menu(null);
+      }).not.toThrow();
+    }
+    await Promise.resolve();
+  });
+
+  test('the page wires each gesture to its call, marks needs-you chips for the job menu, and no fitWidget, drag, or MiniView remains', () => {
+    const view = readFileSync(join(import.meta.dir, 'Ribbon.svelte'), 'utf8');
+    expect(view).toContain('if (pillOpens(e)) mac?.openJob(p.project, p.id);');
+    expect(view).toContain('if (pillOpens(e)) mac?.openThread(item.chip.project, item.chip.job);');
+    expect(view).toContain('onclick={() => mac?.openProject(item.chip.key)}');
+    expect(view).toContain("if (closestIn(e.target, 'button, .rb-drop') === null) mac?.showAndon();");
+    expect(view).toContain('mac?.fit(s.width, s.height);');
+    expect(view).toContain('data-job-menu={item.chip.job}');
+    expect(view).toContain('data-epic-menu={it.epic.slug} data-epic-menu-project={project}');
+    expect(view).toContain('menuArmer((m) => mac.menu(m))');
+    const calls = [...view.matchAll(/mac\??\.(\w+)\(/g)].map((m) => m[1]);
+    expect([...new Set(calls)].sort()).toEqual(['fit', 'menu', 'openJob', 'openProject', 'openThread', 'showAndon']);
+    for (const gone of ['handOff', 'startWork', 'projectMenu']) expect({ gone, found: view.includes(gone) }).toEqual({ gone, found: false });
+    const app = join(import.meta.dir, '..');
+    const files = [join(app, 'main.ts'), ...readdirSync(import.meta.dir).filter((f) => (f.endsWith('.ts') || f.endsWith('.svelte') || f.endsWith('.css')) && !f.endsWith('.test.ts')).map((f) => join(import.meta.dir, f))];
+    for (const file of files) {
+      const text = readFileSync(file, 'utf8');
+      expect({ file, hit: /fitWidget|FIT_WIDGET|startDrag|MiniView|DRAG_SLOP|\.dw[-\s{.]/.exec(text)?.[0] ?? null }).toEqual({ file, hit: null });
+    }
+  });
+});
+
+describe('the view lays the logic out', () => {
+  const view = (): string => readFileSync(join(import.meta.dir, 'Ribbon.svelte'), 'utf8');
+  const css = (): string => readFileSync(join(import.meta.dir, 'app.css'), 'utf8');
+
+  test('it follows the live stream with the summary, batches, grows before laying out, and honors Reduced Motion', () => {
+    const v = view();
+    expect(v).toContain('const live = startLive({');
+    expect(v).toContain("online = st !== 'down';");
+    expect(v).toContain('const batch = batcher(BATCH_MS, timers, relayout);');
+    expect(v.indexOf('sizes.update(windowSize(content, overlaySize(), settings.width), ms); // grow first')).toBeLessThan(v.indexOf('shown = next.map('));
+    expect(v).toContain('const ms = motionMs(MOTION_MS);');
+    expect(v).toContain('in:slotIn={{ width: s.width, duration: dur() }} out:slotOut={{ duration: dur() }}');
+    expect(css()).toContain('@media (prefers-reduced-motion: reduce) { *, *::before { animation: none !important; transition: none !important; } }');
+  });
+
+  test('both styles: Capsules a glass capsule per chip with needs-you solid red; Bare a shadow, a pulsing red dot, and a red-tinted reason', () => {
+    const c = css();
+    expect(view()).toContain('class="rb st-{settings.style} edge-{settings.edge} al-{settings.align}"');
+    expect(c).toContain('.rb.st-capsules .rb-chips > .rb-slot > .rb-need { background: rgba(200, 40, 34, .85); color: #fff; }');
+    expect(c).toContain('.rb.st-bare .rb-need .why { color: #ffb4ad; }');
+    expect(c).toMatch(/\.rb\.st-bare \.rb-need \.dot \{[^}]*animation: rb-pulse/);
+    expect(c).toContain('--rb-spec: var(--teal); --rb-build: var(--indigo); --rb-review: var(--purple); --rb-approve: var(--blue); --rb-human: var(--red); --rb-merged: var(--green);');
+    expect(c).toContain('.rb-drop .rb-row .rb-pills { gap: 5px; }'); // drop-down pills spaced apart
+  });
+});
+
+describe('AC8: the design doc names the Ribbon', () => {
+  test('docs/design/andon-overview/design.md names the Ribbon where it named the mini view', () => {
+    const doc = readFileSync(join(import.meta.dir, '..', '..', '..', 'docs', 'design', 'andon-overview', 'design.md'), 'utf8');
+    expect(doc).toContain('the Ribbon (`docs/design/ribbon/`)');
+    expect(doc).not.toMatch(/mini view/i);
+  });
+});

@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { GET_SETTINGS_METHOD, HANDOFF_CHOICES, SET_SETTING_METHOD, narrowSettings, settingsCaller, showsMerged, showsStatusBar } from './settings';
+import { GET_SETTINGS_METHOD, HANDOFF_CHOICES, RIBBON_ALIGN_CHOICES, RIBBON_EDGE_CHOICES, RIBBON_STYLE_CHOICES, SET_SETTING_METHOD, narrowSettings, settingsCaller, showsMerged, showsStatusBar, withRibbonPush } from './settings';
 
-const S = { statusBarHidden: false, t3Handoff: 'draft', mergedHidden: false, t3Found: true } as const;
+const S = { statusBarHidden: false, t3Handoff: 'draft', mergedHidden: false, ribbonStyle: 'capsules', ribbonAlign: 'center', ribbonEdge: 'top', t3Found: true } as const;
+/** The Ribbon's three settings with nothing stored. */
+const RIBBON = { ribbonStyle: 'capsules', ribbonAlign: 'center', ribbonEdge: 'top' } as const;
 import { appView, pushSubscriber, shellMode } from './sidebar';
 
 describe('035 AC6: which view a URL gets', () => {
@@ -12,7 +14,7 @@ describe('035 AC6: which view a URL gets', () => {
   });
 
   test('every other URL is the board, including a plain browser with view=settings', () => {
-    for (const q of ['', '?', '?shell=mac', '?view=settings', '?view=widget', '?shell=browser&view=widget', '?shell=mac&view=widget', '?view=mini', '?shell=browser&view=mini', '?shell=mac&view=Mini', '?shell=mac&view=board', '?shell=mac&view=Settings', '?shell=mac&view=Widget', '?shell=mac&view=', '?shell=MAC&view=settings', '?shell=mac&view=settingsx', '?shell=mac&view=widgets']) {
+    for (const q of ['', '?', '?shell=mac', '?view=settings', '?view=widget', '?shell=browser&view=widget', '?shell=mac&view=widget', '?view=mini', '?view=ribbon', '?shell=mac&view=mini', '?shell=mac&view=Ribbon', '?shell=browser&view=mini', '?shell=mac&view=Mini', '?shell=mac&view=board', '?shell=mac&view=Settings', '?shell=mac&view=Widget', '?shell=mac&view=', '?shell=MAC&view=settings', '?shell=mac&view=settingsx', '?shell=mac&view=widgets']) {
       expect({ q, v: appView(q) }).toEqual({ q, v: 'board' });
     }
   });
@@ -87,7 +89,7 @@ describe('035: the settings payload', () => {
   });
 
   test('036 AC7: narrowed with the T3 Code choice (one of three) and whether t3 was found', () => {
-    for (const t3Handoff of ['draft', 'send', 'copy'] as const) for (const t3Found of [true, false]) expect(narrowSettings({ statusBarHidden: false, t3Handoff, mergedHidden: false, t3Found })).toEqual({ statusBarHidden: false, t3Handoff, mergedHidden: false, t3Found });
+    for (const t3Handoff of ['draft', 'send', 'copy'] as const) for (const t3Found of [true, false]) expect(narrowSettings({ statusBarHidden: false, t3Handoff, mergedHidden: false, ...RIBBON, t3Found })).toEqual({ statusBarHidden: false, t3Handoff, mergedHidden: false, ...RIBBON, t3Found });
     for (const d of [{ statusBarHidden: false }, { ...S, t3Handoff: 'auto' }, { ...S, t3Handoff: null }, { ...S, t3Found: 'yes' }, { statusBarHidden: false, t3Handoff: 'draft' }, { statusBarHidden: false, t3Found: true }]) expect({ d, s: narrowSettings(d) }).toEqual({ d, s: null });
     expect(HANDOFF_CHOICES).toEqual([
       { mode: 'draft', label: 'Open a draft in T3 Code' },
@@ -139,7 +141,7 @@ describe('100 AC7: no desk widget setting in the page', () => {
     expect(Object.keys(S)).not.toContain('deskWidget');
     expect(narrowSettings({ ...S, deskWidget: true })).toEqual(S);
     const api = settingsCaller('mac', { api: { call: async () => S } });
-    expect(api === null ? [] : Object.keys(api)).toEqual(['get', 'setStatusBarHidden', 'setT3Handoff', 'setMergedHidden']);
+    expect(api === null ? [] : Object.keys(api)).toEqual(['get', 'setStatusBarHidden', 'setT3Handoff', 'setMergedHidden', 'setRibbonStyle', 'setRibbonAlign', 'setRibbonEdge']);
   });
 
   test('the Settings view has no desk widget checkbox and hears no desk widget event', () => {
@@ -147,8 +149,62 @@ describe('100 AC7: no desk widget setting in the page', () => {
     for (const gone of ['desk widget', 'deskWidget', 'DESK_WIDGET_EVENT', 'setDeskWidget']) expect({ gone, found: view.includes(gone) }).toEqual({ gone, found: false });
   });
 
-  test('only shell=mac together with view=mini is the mini view; view=widget is the board', () => {
-    for (const q of ['?shell=mac&view=mini', '?view=mini&shell=mac', '?shell=mac&view=mini&x=1']) expect({ q, v: appView(q) }).toEqual({ q, v: 'mini' });
+  test('only shell=mac together with view=ribbon is the Ribbon; view=mini and view=widget are the board', () => {
+    for (const q of ['?shell=mac&view=ribbon', '?view=ribbon&shell=mac', '?shell=mac&view=ribbon&x=1']) expect({ q, v: appView(q) }).toEqual({ q, v: 'ribbon' });
     expect(appView('?shell=mac&view=widget')).toBe('board');
+    expect(appView('?shell=mac&view=mini')).toBe('board');
+    expect(appView('?view=ribbon')).toBe('board');
+  });
+});
+
+describe('Ribbon AC5: the Ribbon section of the Settings window', () => {
+  test('the payload carries the Ribbon\'s style, alignment, and edge, each one of its choices', () => {
+    expect(RIBBON_STYLE_CHOICES.map((c) => c.value)).toEqual(['capsules', 'bare']);
+    expect(RIBBON_ALIGN_CHOICES.map((c) => c.value)).toEqual(['left', 'center', 'right']);
+    expect(RIBBON_EDGE_CHOICES.map((c) => c.value)).toEqual(['top', 'bottom']);
+    expect([RIBBON_STYLE_CHOICES, RIBBON_ALIGN_CHOICES, RIBBON_EDGE_CHOICES].map((l) => l.map((c) => c.label))).toEqual([['Capsules', 'Bare'], ['Left', 'Center', 'Right'], ['Top', 'Bottom']]);
+    expect(narrowSettings({ ...S, ribbonStyle: 'bare', ribbonAlign: 'right', ribbonEdge: 'bottom' })).toEqual({ ...S, ribbonStyle: 'bare', ribbonAlign: 'right', ribbonEdge: 'bottom' });
+    const { ribbonStyle: _s, ...noStyle } = S;
+    for (const d of [noStyle, { ...S, ribbonStyle: 'Capsules' }, { ...S, ribbonAlign: 'middle' }, { ...S, ribbonEdge: 'left' }, { ...S, ribbonEdge: null }]) expect({ d, s: narrowSettings(d) }).toEqual({ d, s: null });
+  });
+
+  test('the caller sets each with the one fixed method and only that change', async () => {
+    const calls: unknown[][] = [];
+    const api = settingsCaller('mac', {
+      api: {
+        call: async (method: string, params: unknown) => {
+          calls.push([method, params]);
+          return S;
+        },
+      },
+    });
+    expect(await api?.setRibbonStyle('bare')).toEqual(S);
+    await api?.setRibbonAlign('left');
+    await api?.setRibbonEdge('bottom');
+    expect(calls).toEqual([
+      ['setSetting', { key: 'ribbonStyle', value: 'bare' }],
+      ['setSetting', { key: 'ribbonAlign', value: 'left' }],
+      ['setSetting', { key: 'ribbonEdge', value: 'bottom' }],
+    ]);
+  });
+
+  test('a pushed ribbon event (a change in the Ribbon menu) checks its choices here too', () => {
+    expect(withRibbonPush(S, { style: 'bare', align: 'left', edge: 'bottom' })).toEqual({ ...S, ribbonStyle: 'bare', ribbonAlign: 'left', ribbonEdge: 'bottom' });
+  });
+
+  test('Settings.svelte shows a Ribbon section with the three choices, follows the pushed ribbon event, and sets through the caller', () => {
+    const src = readFileSync(join(import.meta.dir, 'Settings.svelte'), 'utf8');
+    expect(src).toContain('<h2 id="set-ribbon">Ribbon</h2>');
+    for (const [list, name, setter] of [
+      ['RIBBON_STYLE_CHOICES', 'ribbonStyle', 'setRibbonStyle'],
+      ['RIBBON_ALIGN_CHOICES', 'ribbonAlign', 'setRibbonAlign'],
+      ['RIBBON_EDGE_CHOICES', 'ribbonEdge', 'setRibbonEdge'],
+    ]) {
+      expect(src).toContain(`{#each ${list} as c (c.value)}`);
+      expect(src).toContain(`<input type="radio" name="${name}" value={c.value} checked={settings !== null && settings.${name} === c.value}`);
+      expect(src).toContain(`await api?.${setter}(value)`);
+    }
+    expect(src).toContain('subscribe?.(RIBBON_EVENT,');
+    expect(src).toContain('settings = withRibbonPush(settings, push)');
   });
 });

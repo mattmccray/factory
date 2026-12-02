@@ -27,8 +27,44 @@ const isHandoffMode = (v: unknown): v is HandoffMode => HANDOFF_MODES.some((m) =
 /** A stored hand-off mode: one of the three, else (nothing stored, or anything else) the default. */
 export const storedMode = (v: unknown): HandoffMode => (isHandoffMode(v) ? v : DEFAULT_HANDOFF_MODE);
 
+// ---- the Ribbon's three settings (brief andon-ribbon-window, decision 5) ----
+
+/** The Ribbon's look: capsules (the default) or bare. */
+export type RibbonStyle = 'capsules' | 'bare';
+/** Where the Ribbon sits along its edge: centered (the default), left, or right. */
+export type RibbonAlign = 'left' | 'center' | 'right';
+/** Which edge of its display the Ribbon hugs: the top (the default) or the bottom. */
+export type RibbonEdge = 'top' | 'bottom';
+
+export const RIBBON_STYLES: readonly RibbonStyle[] = ['capsules', 'bare'];
+export const RIBBON_ALIGNS: readonly RibbonAlign[] = ['left', 'center', 'right'];
+export const RIBBON_EDGES: readonly RibbonEdge[] = ['top', 'bottom'];
+export const DEFAULT_RIBBON_STYLE: RibbonStyle = 'capsules';
+export const DEFAULT_RIBBON_ALIGN: RibbonAlign = 'center';
+export const DEFAULT_RIBBON_EDGE: RibbonEdge = 'top';
+/** The three settings' store keys. */
+export const RIBBON_STYLE_KEY = 'ribbonStyle';
+export const RIBBON_ALIGN_KEY = 'ribbonAlign';
+export const RIBBON_EDGE_KEY = 'ribbonEdge';
+
+export const isRibbonStyle = (v: unknown): v is RibbonStyle => RIBBON_STYLES.some((x) => x === v);
+export const isRibbonAlign = (v: unknown): v is RibbonAlign => RIBBON_ALIGNS.some((x) => x === v);
+export const isRibbonEdge = (v: unknown): v is RibbonEdge => RIBBON_EDGES.some((x) => x === v);
+
+/** A stored value: one of its choices, else (nothing stored, or anything else) the default. */
+export const storedRibbonStyle = (v: unknown): RibbonStyle => (isRibbonStyle(v) ? v : DEFAULT_RIBBON_STYLE);
+export const storedRibbonAlign = (v: unknown): RibbonAlign => (isRibbonAlign(v) ? v : DEFAULT_RIBBON_ALIGN);
+export const storedRibbonEdge = (v: unknown): RibbonEdge => (isRibbonEdge(v) ? v : DEFAULT_RIBBON_EDGE);
+
+/** The Ribbon's three settings together. */
+export interface RibbonLook {
+  ribbonStyle: RibbonStyle;
+  ribbonAlign: RibbonAlign;
+  ribbonEdge: RibbonEdge;
+}
+
 /** Every stored setting, by its store key, with its type. */
-export interface StoredSettings {
+export interface StoredSettings extends RibbonLook {
   statusBarHidden: boolean;
   t3Handoff: HandoffMode;
   mergedHidden: boolean;
@@ -41,22 +77,30 @@ export interface Settings extends StoredSettings {
 }
 
 /** The keys, in order. `statusBarHidden` is STATUS_BAR_KEY, so the choice stored before carries over;
- *  `mergedHidden` is MERGED_KEY. (Mini mode is a window state, not a setting: it isn't here.) */
-export const SETTING_KEYS: readonly SettingKey[] = [STATUS_BAR_KEY, T3_HANDOFF_KEY, MERGED_KEY];
+ *  `mergedHidden` is MERGED_KEY; then the Ribbon's style, alignment, and edge. (Whether the Ribbon
+ *  is on is a window state, not a setting: it isn't here.) */
+export const SETTING_KEYS: readonly SettingKey[] = [STATUS_BAR_KEY, T3_HANDOFF_KEY, MERGED_KEY, RIBBON_STYLE_KEY, RIBBON_ALIGN_KEY, RIBBON_EDGE_KEY];
 
 /** One change the Settings window may ask for: a known key and a value of its type. */
 export type SettingChange =
   | { key: 'statusBarHidden'; value: boolean }
   | { key: 't3Handoff'; value: HandoffMode }
-  | { key: 'mergedHidden'; value: boolean };
+  | { key: 'mergedHidden'; value: boolean }
+  | { key: 'ribbonStyle'; value: RibbonStyle }
+  | { key: 'ribbonAlign'; value: RibbonAlign }
+  | { key: 'ribbonEdge'; value: RibbonEdge };
 
 /** The snapshot from the stored values: exactly `true` means hidden (the status bar, the Merged
  *  column), anything else (or nothing) shown; a hand-off mode that isn't one of the three is the default,
- *  draft. */
+ *  draft; a Ribbon style, alignment, or edge that isn't one of its choices is its default (Capsules,
+ *  centered, top). */
 export const settingsSnapshot = (stored: Readonly<Partial<Record<SettingKey, unknown>>>, t3Found: boolean): Settings => ({
   statusBarHidden: storedHidden(stored.statusBarHidden),
   t3Handoff: storedMode(stored.t3Handoff),
   mergedHidden: storedHidden(stored.mergedHidden),
+  ribbonStyle: storedRibbonStyle(stored.ribbonStyle),
+  ribbonAlign: storedRibbonAlign(stored.ribbonAlign),
+  ribbonEdge: storedRibbonEdge(stored.ribbonEdge),
   t3Found,
 });
 
@@ -72,6 +116,9 @@ export function settingChange(params: unknown): SettingChange | null {
   if (key === 'statusBarHidden' && typeof value === 'boolean') return { key, value };
   if (key === 't3Handoff' && isHandoffMode(value)) return { key, value };
   if (key === 'mergedHidden' && typeof value === 'boolean') return { key, value };
+  if (key === 'ribbonStyle' && isRibbonStyle(value)) return { key, value };
+  if (key === 'ribbonAlign' && isRibbonAlign(value)) return { key, value };
+  if (key === 'ribbonEdge' && isRibbonEdge(value)) return { key, value };
   return null;
 }
 

@@ -53,7 +53,7 @@
   import NewExplorationSheet from './NewExplorationSheet.svelte';
   import { copyThenStart, exploreOpen, loadLastExplored, nextStart, saveLastExplored, startWorkCaller, startWorkPush } from './startwork';
   import type { ExploreProject, StartItem } from './startwork';
-  import { openJobPush } from './widget';
+  import { openJobPush, openProjectPush } from './widget';
   import { epicMenuCaller } from './epicmenu';
   import { jobMenuCaller } from './jobmenu';
   import { menuArmer, projectMenuCaller, swallowsClick } from './projectmenu';
@@ -100,12 +100,12 @@
     MERGED_EVENT,
     START_WORK_EVENT,
     OPEN_JOB_EVENT,
+    OPEN_PROJECT_EVENT,
     NEEDS_ME_EVENT,
     SETTLED_EVENT,
     SIDEBAR_EVENT,
     STATUS_BAR_EVENT,
     WHATS_NEW_EVENT,
-    enterMiniCaller,
     footer,
     frame,
     menuEventAction,
@@ -223,11 +223,17 @@
     // File → New Exploration… and a project's right-click New Exploration… and Run Next: a request,
     // checked against the listed projects; anything else does nothing.
     const offStartWork = subscribe?.(START_WORK_EVENT, (data) => onstartwork(data));
-    // A mini view pill's click (100): the Mac app leaves mini mode, shows this window, and asks for that job; the
+    // A Ribbon pill's click (as the mini view's was, 100): the Mac app shows this window, and asks for that job; the
     // request is checked against the listed projects, and a job not on the board does nothing.
     const offOpenJob = subscribe?.(OPEN_JOB_EVENT, (data) => {
       const ref = openJobPush(data, ui.projects);
       if (ref !== null) openJob(jobKey(ref));
+    });
+    // A project's name on the Ribbon: the Mac app shows this window, and asks for that project; the
+    // request is checked against the listed projects, then the project is selected as its sidebar row does.
+    const offOpenProject = subscribe?.(OPEN_PROJECT_EVENT, (data) => {
+      const pid = openProjectPush(data, ui.projects);
+      if (pid !== null) select(pid);
     });
     // The Mac app's right-click menu on a project row or gutter, a board job token, or an epic's name
     // in its sub-lane: armed for the project, job, or epic under the pointer, and a control-click
@@ -267,6 +273,7 @@
       offInspector?.();
       offStartWork?.();
       offOpenJob?.();
+      offOpenProject?.();
       started.stop();
       live = null;
       clearInterval(timer);
@@ -329,8 +336,6 @@
   // inspector whenever one changes, for any reason (the menu, `n`, closing the inspector, a narrow
   // window hiding the sidebar). A browser has no caller.
   const reportView = viewStateCaller(mode, Reflect.get(window, 'tiny'));
-  // The title area's shrink button (Mac app only): enter mini mode.
-  const enterMini = enterMiniCaller(mode, Reflect.get(window, 'tiny'));
   $effect(() => {
     reportView?.({ needsMe: needs, sidebarShown: sidebarOpen, inspectorOpen });
   });
@@ -745,7 +750,6 @@
       onsettled={() => openSettled(null)}
       onbacklog={() => openBacklog(null)}
       onopenpage={openPage}
-      onshrink={enterMini}
     />
     <main>
       {#if errors.length > 0}

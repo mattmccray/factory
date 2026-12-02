@@ -24,7 +24,7 @@ export const aboutAnswer = (version: string): About => ({ version, github: GITHU
 /** The call came from the About window: Tiny's api meta names its id. Anything else is refused. */
 export const fromAboutWindow = (meta: unknown): boolean => isRecord(meta) && meta.window === ABOUT_WINDOW_ID;
 
-/** A no-param method's params check (`closeAbout`, `enterMini`, `showAndon`): accepts a missing or
+/** A no-param method's params check (`closeAbout`, `showAndon`): accepts a missing or
  *  null param, or an empty plain object, and refuses anything with a key, an array, or any other
  *  value. The empty object is what a real call brings: the Tiny JS bridge (v0.78.0's
  *  runtime/bridge.js) calls a handler as `fn(params ?? {}, app, meta)`, so a page that sends no
