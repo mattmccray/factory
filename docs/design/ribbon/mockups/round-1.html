@@ -1,0 +1,406 @@
+<!doctype html>
+<!--
+  PROTOTYPE, throwaway. The Andon Ribbon, round 1 (brief: factory/briefs/andon-ribbon.md).
+  Five structurally different ribbons on one simulated board and desktop, switchable with ?variant=A..E,
+  the bottom bar's arrows, or the ← → keys. The dashed outline ("Window bounds") is the ribbon's
+  invisible native window: it hugs the chips, grows before chips grow in, and shrinks only after they
+  have shrunk out (decision 4). Open this file in a browser; nothing is persisted.
+-->
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ribbon round 1</title>
+<style>
+:root{--spec:#40cbe0;--build:#6e6cf0;--review:#bf5af2;--approve:#0a84ff;--human:#ff453a;--merged:#30d158;
+  --sys:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",sans-serif;--dur:420ms;--menubar:30px}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;font-family:var(--sys);background:#0d1120}
+.reduced{--dur:0ms}
+
+/* ---- the simulated desktop ---- */
+#screen{position:fixed;inset:0;overflow:hidden;
+  background:radial-gradient(120% 90% at 15% 10%,#3b4f7a 0,#22304f 40%,#141a2b 100%),#141a2b}
+#screen::before{content:"";position:absolute;inset:0;pointer-events:none;
+  background:radial-gradient(60% 50% at 85% 85%,rgba(191,90,242,.25),transparent 70%),radial-gradient(40% 40% at 70% 20%,rgba(64,203,224,.18),transparent 70%)}
+#screen.light{background:linear-gradient(160deg,#f4d9b8 0,#e9b9a3 35%,#b6c7e8 75%,#9fb4dc 100%)}
+#screen.light::before{display:none}
+.menubar{position:absolute;left:0;right:0;top:0;height:var(--menubar);display:flex;align-items:center;gap:18px;padding:0 14px;
+  font-size:13px;color:#fff;background:rgba(20,22,30,.38);backdrop-filter:blur(30px);-webkit-backdrop-filter:blur(30px);z-index:5}
+#screen.light .menubar{color:#111;background:rgba(255,255,255,.42)}
+.menubar b{font-weight:700}
+.menubar .r{margin-left:auto;display:flex;gap:14px;align-items:center;font-variant-numeric:tabular-nums}
+.menubar .tray{display:inline-flex;align-items:center;gap:4px;padding:1px 6px;border-radius:5px}
+.menubar .tray i{width:9px;height:9px;border-radius:50%;background:currentColor;opacity:.85}
+.menubar .tray em{font-style:normal;font-size:11px;font-weight:700;color:#fff;background:var(--human);border-radius:7px;padding:0 5px;line-height:14px}
+.notch{position:absolute;left:50%;top:0;width:190px;height:var(--menubar);transform:translateX(-50%);background:#000;border-radius:0 0 12px 12px;z-index:6;display:none}
+#screen.notched .notch{display:block}
+.appwin{position:absolute;left:7%;right:7%;top:calc(var(--menubar) + 6px);bottom:96px;border-radius:12px;overflow:hidden;
+  background:#1e1f24;box-shadow:0 0 0 .5px rgba(255,255,255,.12),0 30px 60px -20px rgba(0,0,0,.7)}
+#screen.light .appwin{background:#fbfbfd;box-shadow:0 0 0 .5px rgba(0,0,0,.15),0 30px 60px -20px rgba(0,0,0,.35)}
+.appwin .tabs{height:40px;display:flex;align-items:flex-end;gap:2px;padding:0 10px 0 84px;background:#2a2b31;position:relative}
+#screen.light .appwin .tabs{background:#e8e8ec}
+.appwin .tabs::before{content:"";position:absolute;left:14px;top:14px;width:52px;height:12px;
+  background:radial-gradient(circle at 6px 6px,#ff5f57 5.5px,transparent 6px),radial-gradient(circle at 26px 6px,#febc2e 5.5px,transparent 6px),radial-gradient(circle at 46px 6px,#28c840 5.5px,transparent 6px)}
+.appwin .tab{flex:1;max-width:220px;height:30px;border-radius:8px 8px 0 0;font-size:12px;color:#bbb;display:flex;align-items:center;padding:0 12px;white-space:nowrap;overflow:hidden}
+#screen.light .appwin .tab{color:#555}
+.appwin .tab.on{background:#1e1f24;color:#eee}
+#screen.light .appwin .tab.on{background:#fbfbfd;color:#111}
+.appwin .page{padding:26px 34px;color:#8a8b93;font-size:13px;line-height:1.7}
+.appwin .page h1{font-size:20px;color:#ddd;margin:0 0 8px}
+#screen.light .appwin .page h1{color:#222}
+.dock{position:absolute;left:50%;bottom:6px;transform:translateX(-50%);height:62px;width:520px;border-radius:18px;
+  background:rgba(255,255,255,.16);backdrop-filter:blur(24px);-webkit-backdrop-filter:blur(24px);box-shadow:0 0 0 .5px rgba(255,255,255,.25);display:flex;gap:10px;align-items:center;padding:0 12px}
+.dock i{width:44px;height:44px;border-radius:11px;background:linear-gradient(135deg,rgba(255,255,255,.5),rgba(255,255,255,.12))}
+#screen.noapp .appwin{display:none}
+
+/* ---- the ribbon's native window: transparent, hugging ---- */
+#rwin{position:absolute;z-index:20;display:flex;align-items:flex-start;justify-content:center;
+  transition:none;pointer-events:auto}
+#rwin.al-left{justify-content:flex-start}#rwin.al-right{justify-content:flex-end}
+#rwin.edge-bottom{align-items:flex-end}
+#rwin.bounds{outline:1px dashed rgba(255,214,10,.9);outline-offset:0;background:rgba(255,214,10,.06)}
+#rwin.hidden{display:none}
+#rwin .wlabel{display:none;position:absolute;left:0;bottom:-15px;font:10px ui-monospace,monospace;color:#ffd60a;white-space:nowrap;pointer-events:none}
+#rwin.edge-bottom .wlabel{bottom:auto;top:-15px}
+#rwin.bounds .wlabel{display:block}
+#glass{display:flex;align-items:center;width:max-content;flex:none;color:rgba(255,255,255,.9);font-size:11.5px;white-space:nowrap}
+
+/* slots: every animated item sits in a slot whose width animates (grow in, shrink out, resize) */
+.slot{display:block;flex:none;overflow:hidden;transition:width var(--dur) cubic-bezier(.2,.8,.2,1),opacity var(--dur) ease}
+.slot>*{width:max-content}
+.slot.leaving{opacity:0}
+.slot.new{opacity:0}
+
+/* the A2 pill */
+.pill{display:inline-flex;gap:1.5px;vertical-align:middle;border-radius:3px;cursor:pointer;flex:none}
+.pill i{display:block;width:6px;height:10px;border-radius:1.5px;background:rgba(255,255,255,.14);transition:background-color .5s}
+.pill i:first-child{border-radius:3px 1.5px 1.5px 3px}.pill i:last-child{border-radius:1.5px 3px 3px 1.5px}
+.pill i.done{background:rgba(255,255,255,.4)}
+.pill.s-spec i.cur{background:var(--spec)}.pill.s-build i.cur{background:var(--build)}.pill.s-review i.cur{background:var(--review)}.pill.s-approve i.cur{background:var(--approve)}
+.pill.s-human i.cur{background:var(--human)}
+.pill.s-merged i{background:var(--merged)}.pill.s-merged{box-shadow:0 0 8px rgba(48,209,88,.7)}
+.pill:not(.s-merged):not(.s-human) i.cur{animation:breathe 2.4s ease-in-out infinite}
+@keyframes breathe{50%{filter:brightness(1.35)}}
+.pills{display:inline-flex;align-items:center}
+.pills>.slot{padding:0 2px}
+.epic{display:inline-flex;align-items:center;gap:0;padding:2px 3px;border-radius:5px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.22);margin-left:2px}
+.epic .prog{font-size:9.5px;font-weight:600;color:rgba(255,255,255,.55);padding:0 2px 0 3px;font-variant-numeric:tabular-nums}
+.pname{font-weight:600;color:rgba(255,255,255,.7);cursor:pointer;padding-right:6px}
+.pname:hover{color:#fff}
+.pname small{font-weight:400;color:rgba(255,255,255,.45)}
+.proj{display:inline-flex;align-items:center;height:100%}
+.need{display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:500}
+.need .dot{width:7px;height:7px;border-radius:50%;background:var(--human);box-shadow:0 0 6px var(--human);animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 3px rgba(255,69,58,.25),0 0 10px rgba(255,69,58,.9)}}
+.need .why{color:rgba(255,255,255,.75)}.need .age{color:rgba(255,255,255,.55);font-variant-numeric:tabular-nums}
+.off{display:inline-flex;align-items:center;gap:6px;color:rgba(255,255,255,.6)}
+.off .dot{width:7px;height:7px;border-radius:50%;background:#8e8e93}
+.jt{color:rgba(255,255,255,.72);padding:0 8px 0 5px;max-width:150px;overflow:hidden;text-overflow:ellipsis;display:inline-block;vertical-align:middle}
+.jt.urgent{color:#ff6961}
+
+/* ---- A · Capsule: one continuous glass, items divided ---- */
+.v-A #glass{height:26px;padding:0 4px;border-radius:13px;background:rgba(28,28,32,.58);backdrop-filter:blur(30px) saturate(1.6);-webkit-backdrop-filter:blur(30px) saturate(1.6);
+  box-shadow:0 0 0 .5px rgba(255,255,255,.16) inset,0 8px 22px -8px rgba(0,0,0,.6)}
+.v-A #glass>.slot>*{padding:0 9px;height:26px;display:inline-flex;align-items:center}
+.v-A #glass>.slot+.slot>*{box-shadow:inset 1px 0 0 rgba(255,255,255,.12)}
+.v-A .need{background:rgba(255,69,58,.18)}
+.v-A #glass>.slot:first-child>.need{border-radius:13px 0 0 13px}
+
+/* ---- B · Islands: a separate glass capsule per item, transparent gaps ---- */
+.v-B #glass{height:26px;gap:0}
+.v-B #glass>.slot{padding:0 3px}
+.v-B #glass>.slot>*{height:24px;padding:0 10px;border-radius:12px;background:rgba(28,28,32,.6);backdrop-filter:blur(30px) saturate(1.6);-webkit-backdrop-filter:blur(30px) saturate(1.6);
+  box-shadow:0 0 0 .5px rgba(255,255,255,.16) inset,0 6px 16px -6px rgba(0,0,0,.6);display:inline-flex;align-items:center}
+.v-B .need{background:rgba(200,40,34,.82)!important;color:#fff}.v-B .need .why,.v-B .need .age{color:rgba(255,255,255,.85)}.v-B .need .dot{background:#fff;box-shadow:none;animation:none}
+
+/* ---- C · Tab: hangs from the menu bar like part of it ---- */
+.v-C #glass{height:22px;padding:0 10px;border-radius:0 0 10px 10px;background:rgba(20,22,30,.62);backdrop-filter:blur(30px);-webkit-backdrop-filter:blur(30px);
+  box-shadow:0 6px 14px -8px rgba(0,0,0,.6);font-size:11px}
+.v-C #rwin.edge-bottom #glass{border-radius:10px 10px 0 0}
+.v-C #glass>.slot>*{padding:0 7px;height:22px;display:inline-flex;align-items:center}
+.v-C .need{color:#ff6961}.v-C .need .why{color:#ff8a80}
+.v-C .pill i{height:8px;width:5px}
+
+/* ---- D · Bare: no glass at all, just the marks with a shadow ---- */
+.v-D #glass{height:24px;gap:0;filter:drop-shadow(0 1px 1.5px rgba(0,0,0,.85)) drop-shadow(0 0 6px rgba(0,0,0,.45))}
+.v-D #glass>.slot>*{padding:0 8px;height:24px;display:inline-flex;align-items:center}
+.v-D .pname{color:#fff}
+.v-D .need{color:#fff}.v-D .need .why{color:#ffb4ad}
+
+/* ---- E · Unfold: islands that unfold into job titles on hover ---- */
+.v-E #glass{height:26px}
+.v-E #glass>.slot{padding:0 3px}
+.v-E #glass>.slot>*{height:24px;padding:0 10px;border-radius:12px;background:rgba(28,28,32,.6);backdrop-filter:blur(30px) saturate(1.6);-webkit-backdrop-filter:blur(30px) saturate(1.6);
+  box-shadow:0 0 0 .5px rgba(255,255,255,.16) inset,0 6px 16px -6px rgba(0,0,0,.6);display:inline-flex;align-items:center}
+.v-E .need{box-shadow:0 0 0 1px rgba(255,69,58,.75) inset,0 0 12px rgba(255,69,58,.35)!important}
+
+/* the tooltip, inside the window, which grows to hold it */
+#tip{position:absolute;z-index:3;white-space:pre;font-size:11px;line-height:1.4;padding:6px 8px;border-radius:7px;color:#fff;
+  background:rgba(40,40,44,.97);box-shadow:0 0 0 .5px rgba(255,255,255,.18),0 6px 18px rgba(0,0,0,.5);pointer-events:none;display:none}
+
+/* ---- the prototype's own chrome (not part of the design) ---- */
+.proto{font:12px var(--sys);color:#fff}
+#panel{position:fixed;left:12px;bottom:12px;z-index:50;width:268px;padding:10px;border-radius:12px;background:rgba(0,0,0,.82);box-shadow:0 0 0 1px rgba(255,214,10,.5),0 12px 30px rgba(0,0,0,.5)}
+#panel h4{margin:6px 0 4px;font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:#ffd60a}
+#panel h4:first-child{margin-top:0}
+#panel .btns{display:flex;flex-wrap:wrap;gap:4px}
+#panel button{font:inherit;font-size:11px;color:#fff;background:rgba(255,255,255,.12);border:0;border-radius:6px;padding:3px 8px;cursor:pointer}
+#panel button.on{background:#0a84ff}
+#panel .min{position:absolute;right:8px;top:6px;padding:0 6px!important}
+#panel.collapsed>*:not(.min){display:none}#panel.collapsed{width:auto;padding:16px 26px 6px 10px}
+#log{position:fixed;right:12px;bottom:12px;z-index:50;width:330px;max-height:190px;overflow:hidden;padding:8px 10px;border-radius:12px;background:rgba(0,0,0,.82);box-shadow:0 0 0 1px rgba(255,214,10,.5);font:10.5px/1.5 ui-monospace,Menlo,monospace;color:#d8d8d8}
+#log .st{color:#ffd60a;margin-bottom:4px;white-space:pre-wrap}
+#log div.e{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#switcher{position:fixed;left:50%;bottom:78px;transform:translateX(-50%);z-index:60;display:flex;align-items:center;gap:4px;padding:5px;border-radius:999px;
+  background:#ffd60a;color:#000;box-shadow:0 8px 24px rgba(0,0,0,.5);font:600 12.5px var(--sys)}
+#switcher button{border:0;background:rgba(0,0,0,.1);width:28px;height:28px;border-radius:50%;cursor:pointer;font-size:14px}
+#switcher .lbl{padding:0 12px;min-width:330px;text-align:center}
+#switcher .lbl small{display:block;font-weight:400;font-size:10.5px;opacity:.75}
+#menu{position:fixed;z-index:70;min-width:200px;padding:5px;border-radius:8px;background:rgba(40,40,46,.97);box-shadow:0 0 0 .5px rgba(255,255,255,.2),0 10px 30px rgba(0,0,0,.5);font:13px var(--sys);color:#eee;display:none}
+#menu div{padding:3px 10px;border-radius:4px;cursor:default;white-space:nowrap}
+#menu div:hover{background:#0a84ff}
+#menu hr{border:0;border-top:1px solid rgba(255,255,255,.12);margin:4px 6px}
+#menu .hd{color:rgba(255,255,255,.45);font-size:11px}#menu .hd:hover{background:none}
+#menu .chk::before{content:"✓ ";}#menu .unchk::before{content:"   ";white-space:pre}
+</style></head>
+<body>
+<div id="screen">
+  <div class="menubar"><span></span><b>Safari</b><span>File</span><span>Edit</span><span>View</span><span>History</span><span>Bookmarks</span><span>Window</span>
+    <span class="r"><span class="tray" id="tray"><i></i><em id="badge">1</em></span><span>⌁</span><span>Wed 2 Dec</span><span id="clk">9:41</span></span></div>
+  <div class="notch"></div>
+  <div class="appwin"><div class="tabs"><div class="tab on">factory · pull requests</div><div class="tab">Andon design notes</div><div class="tab">Tiny JS · API</div><div class="tab">Svelte docs</div><div class="tab">Inbox</div></div>
+    <div class="page"><h1>A window under the ribbon</h1>Its tab bar sits right below the menu bar, where the ribbon lives. The ribbon's window should only ever cover the width its chips visibly take; turn on <b>Window bounds</b> to see the invisible native window hug the chips, grow first, and shrink last.</div></div>
+  <div class="dock"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  <div id="rwin"><div id="glass"></div><div id="tip"></div><span class="wlabel" id="wlabel"></span></div>
+</div>
+
+<div id="switcher" class="proto"><button id="prev" title="Previous (←)">←</button><div class="lbl" id="vlabel"></div><button id="next" title="Next (→)">→</button></div>
+
+<div id="panel" class="proto">
+  <button class="min" id="min">–</button>
+  <h4>Board</h4>
+  <div class="btns"><button id="play" class="on">Pause</button><button id="fast">Speed 1×</button><button id="add">Add job</button><button id="burst">Burst ×3</button>
+    <button id="esc">Escalate one</button><button id="mergeOne">Merge one</button><button id="drain">Drain</button><button id="reset">Reset</button></div>
+  <h4>Connection</h4>
+  <div class="btns"><button id="offline">Service offline</button><button id="peer">Peer down</button></div>
+  <h4>Settings (also in the ribbon's right-click menu)</h4>
+  <div class="btns"><button data-al="left">Left</button><button data-al="center" class="on">Center</button><button data-al="right">Right</button>
+    <button data-edge="top" class="on">Top</button><button data-edge="bottom">Bottom</button></div>
+  <h4>Look at it</h4>
+  <div class="btns"><button id="bounds">Window bounds</button><button id="app" class="on">App window under</button><button id="light">Light desktop</button><button id="notch">Notch</button><button id="reduce">Reduced motion</button></div>
+</div>
+<div id="log" class="proto"><div class="st" id="st"></div><div id="ev"></div></div>
+<div id="menu"></div>
+
+<script>
+// ===================== the simulated board =====================
+const ORDER=['spec','build','review','approve'];
+const PROJ={factory:{name:'factory'},aegis:{name:'aegis'},minerva:{name:'minerva'},brain:{name:'brain-cli',machine:'mac-mini'}};
+const TITLES=['Ribbon window placement','Retry flaky gate once','Archive epics on land','Settings window chrome','Export CSV report','Peer reconnect backoff','Token spend in inspector',
+  'Backlog sheet sort','Merge conflict note','Overlay notes review','Open in T3 Code','Gate slot queue','Checkout flow totals','Spec open questions','Machine name in tooltips'];
+const WHY=['gate red','approver escalated','budget spent','spec has 1 open question','merge conflict ×2'];
+const rnd=(a,b)=>a+Math.floor(Math.random()*(b-a+1));
+const pick=a=>a[rnd(0,a.length-1)];
+let seq,jobs,draining,minute,epicDone,offline=false,peerDown=false;
+function mk(p,stage,o={}){const id=String(seq++).padStart(3,'0');return Object.assign({id,p,stage,left:rnd(2,4),round:0,epic:null,why:null,since:0,title:pick(TITLES)},o)}
+function reset(){seq=108;minute=0;draining=false;epicDone=2;
+  jobs=[mk('factory','human',{why:'gate red',since:-14,left:99,round:1,title:'Peer reconnect backoff'}),mk('factory','review',{round:1}),mk('factory','build'),
+    mk('aegis','approve',{round:1}),mk('aegis','build',{epic:'checkout-flow'}),mk('aegis','spec',{epic:'checkout-flow'}),
+    mk('brain','review',{round:2})]}
+reset();
+function step(){minute++;
+  for(const j of jobs){if(j.stage==='human'&&j.left>50)continue;if(--j.left>0)continue;
+    switch(j.stage){
+      case'spec':j.stage='build';j.left=rnd(3,5);break;
+      case'build':j.stage='review';j.round++;j.left=rnd(2,4);break;
+      case'review':if(Math.random()<.3&&j.round<2){j.stage='build';j.left=rnd(2,3)}else{j.stage='approve';j.left=rnd(1,2)}break;
+      case'approve':if(Math.random()<.12)escalate(j);else merge(j);break;
+      case'human':merge(j);break;
+      case'merged':j.gone=true;break}}
+  jobs=jobs.filter(j=>!j.gone);
+  const live=jobs.filter(j=>j.stage!=='merged').length;
+  if(!draining&&live<8&&Math.random()<.35)addJob();
+  render()}
+function escalate(j){j.stage='human';j.why=pick(WHY);j.since=minute;j.left=rnd(8,14)}
+function merge(j){if(j.epic)epicDone++;j.stage='merged';j.left=2}
+function addJob(){const p=pick(Object.keys(PROJ));jobs.push(mk(p,'spec',{epic:p==='aegis'&&Math.random()<.5?'checkout-flow':null}))}
+const stageText=j=>({spec:'spec',build:j.round?`build · round ${j.round} fixes`:'build',review:`review · round ${j.round}`,approve:'approve',human:`needs you · ${j.why}`,merged:'just merged'})[j.stage];
+const plabel=p=>PROJ[p].machine?`${PROJ[p].name} · ${PROJ[p].machine}`:PROJ[p].name;
+const tipOf=j=>`${plabel(j.p)} · ${j.id}${j.epic?' · epic '+j.epic:''}\n${j.title}\n${stageText(j)}${j.stage==='human'?` · waiting ${minute-j.since}m`:''}`;
+const rank=j=>({approve:1,merged:1,review:2,build:3,spec:4})[j.stage]??0;
+
+// ===================== the view model (decisions 5 and 6) =====================
+// leading: red needs-you chips; then one chip per project with live work; then the offline chip.
+function model(){
+  const items=[];
+  if(offline)return [{k:'off',kind:'off',text:'Andon offline'}];
+  for(const j of jobs.filter(j=>j.stage==='human').sort((a,b)=>a.since-b.since))items.push({k:'need:'+j.p+'/'+j.id,kind:'need',j});
+  for(const p of Object.keys(PROJ)){
+    if(p==='brain'&&peerDown)continue;
+    const mine=jobs.filter(j=>j.p===p&&j.stage!=='human').sort((a,b)=>rank(a)-rank(b)||a.id.localeCompare(b.id));
+    if(!mine.length)continue;
+    items.push({k:'proj:'+p,kind:'proj',p,loose:mine.filter(j=>!j.epic),epic:mine.filter(j=>j.epic)})}
+  if(peerDown)items.push({k:'off:peer',kind:'off',text:'mac-mini down'});
+  return items}
+
+// ===================== keyed slots with width animation =====================
+const el=(tag,cls,html)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(html!=null)e.innerHTML=html;return e};
+function sync(container,items){ // items: {k, make(), update(child)}
+  const have=new Map();for(const s of container.children)if(s.classList.contains('slot')&&!s.classList.contains('leaving'))have.set(s.dataset.k,s);
+  const want=new Set(items.map(i=>i.k));
+  for(const[k,s]of have)if(!want.has(k))s.classList.add('leaving');
+  let prev=null;
+  for(const it of items){let s=have.get(it.k);
+    if(!s){s=el('div','slot new');s.dataset.k=it.k;s.appendChild(it.make())}
+    it.update(s.firstChild);
+    let exp=prev?prev.nextSibling:container.firstChild;
+    while(exp&&exp!==s&&exp.classList&&exp.classList.contains('leaving'))exp=exp.nextSibling;
+    if(exp!==s)container.insertBefore(s,exp);
+    prev=s}}
+function pill(){const e=el('span','pill');for(let i=0;i<4;i++)e.appendChild(el('i'));return e}
+function updPill(e,j){e.className='pill s-'+j.stage;e.dataset.job=j.p+'/'+j.id;
+  const k=j.stage==='merged'?4:ORDER.indexOf(j.stage);[...e.children].forEach((s,i)=>s.className=i<k?'done':i===k?'cur':'')}
+const pillItems=(list,withTitles)=>list.map(j=>({k:j.id,make:()=>{const w=el('span','pj');w.appendChild(pill());w.appendChild(el('span','jt'));return w},
+  update:w=>{updPill(w.firstChild,j);const t=w.lastChild;t.textContent=j.title;t.style.display=withTitles?'':'none'}}));
+
+// ===================== the variants =====================
+const VARIANTS={
+  A:{name:'Capsule',q:'one continuous glass strip; needs-you tinted red at the leading end'},
+  B:{name:'Islands',q:'a glass capsule per chip, the gaps see-through; needs-you solid red'},
+  C:{name:'Tab',q:'hangs from the menu bar, flush, like a part of it'},
+  D:{name:'Bare',q:'no glass at all: marks and text with a shadow, nearly invisible'},
+  E:{name:'Unfold',q:'islands that unfold into job titles while you hover a project'}};
+let variant=new URLSearchParams(location.search).get('variant')?.toUpperCase();if(!VARIANTS[variant])variant='A';
+let hoverProj=null;
+const glass=document.getElementById('glass');
+function build(){
+  sync(glass,model().map(it=>{
+    if(it.kind==='need')return{k:it.k,make:()=>el('span','need','<span class="dot"></span><span class="nm"></span><span class="why"></span><span class="age"></span>'),
+      update:c=>{const j=it.j;c.dataset.job=j.p+'/'+j.id;c.dataset.need='1';c.querySelector('.nm').textContent=`${PROJ[j.p].name} ${j.id}`;
+        c.querySelector('.why').textContent=j.why;c.querySelector('.age').textContent=`${Math.max(0,minute-j.since)}m`}};
+    if(it.kind==='off')return{k:it.k,make:()=>el('span','off','<span class="dot"></span><span class="t"></span>'),update:c=>{c.querySelector('.t').textContent=it.text}};
+    return{k:it.k,make:()=>{const c=el('span','proj');const n=el('span','pname');n.dataset.proj=it.p;c.appendChild(n);c.appendChild(el('span','pills'));return c},
+      update:c=>{const n=c.firstChild;n.innerHTML=PROJ[it.p].machine?`${PROJ[it.p].name} <small>· ${PROJ[it.p].machine}</small>`:PROJ[it.p].name;
+        const open=variant==='E'&&hoverProj===it.p;
+        const list=pillItems(it.loose,open);
+        if(it.epic.length)list.push({k:'epic',make:()=>{const e=el('span','epic');e.appendChild(el('span','pills'));e.appendChild(el('span','prog'));return e},
+          update:e=>{e.dataset.epic=it.p+'/checkout-flow';e.dataset.tipText=`${plabel(it.p)} · epic checkout-flow\n${epicDone} of 5 members merged · ${it.epic.length} live`;
+            sync(e.firstChild,pillItems(it.epic,open));e.lastChild.textContent=`${epicDone}/5`}});
+        sync(c.lastChild,list)}}}))}
+
+// ===================== the window: hug, grow early, shrink late (decision 4) =====================
+const rwin=document.getElementById('rwin'),screenEl=document.getElementById('screen');
+let align='center',edge='top',win={w:0,h:0},shrinkTimer=null,tipRoom=0,showBounds=false;
+const PAD=6,H=30,GAP=3,DOCKH=74,SIDE=10;
+const dur=()=>document.body.classList.contains('reduced')?0:420;
+function render(){
+  const before=new Map();for(const s of glass.querySelectorAll('.slot'))before.set(s,s.getBoundingClientRect().width);
+  build();
+  const slots=[...glass.querySelectorAll('.slot')];
+  for(const s of slots){s.style.transition='none';s.style.width='auto'}
+  for(const s of slots)if(s.classList.contains('leaving'))s.style.width='0px';
+  const to=new Map();for(const s of slots)to.set(s,s.classList.contains('leaving')?0:s.getBoundingClientRect().width);
+  const target=Math.ceil(glass.getBoundingClientRect().width);
+  for(const s of slots)s.style.width=(before.get(s)??0)+'px';
+  void glass.offsetWidth;
+  for(const s of slots){s.style.transition='';s.style.width=to.get(s)+'px';s.classList.remove('new')}
+  setTimeout(()=>{for(const s of glass.querySelectorAll('.slot.leaving'))if(parseFloat(s.style.width)===0)s.remove()},dur()+60);
+  const empty=!glass.querySelector('.slot:not(.leaving)');
+  const want=empty?0:target+PAD*2;
+  if(want>win.w){setWin(want,'grow before the chips grow in');clearTimeout(shrinkTimer);shrinkTimer=null}
+  else if(want<win.w){clearTimeout(shrinkTimer);shrinkTimer=setTimeout(()=>{shrinkTimer=null;setWin(want,want?'shrink after the chips shrank':'hide: nothing running')},dur()+40)}
+  else place();
+  status()}
+function setWin(w,why){const old=win.w;win.w=w;place();if(old!==w)log(`window ${old}→${w}px · ${why}`)}
+function place(){
+  const sw=screenEl.clientWidth,sh=screenEl.clientHeight,mb=parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--menubar'));
+  const flush=variant==='C';
+  win.h=H+tipRoom;
+  rwin.classList.toggle('hidden',win.w===0);
+  rwin.className=rwin.className.replace(/\b(al|edge)-\w+/g,'').trim()+` al-${align} edge-${edge}`;
+  const x=align==='left'?SIDE:align==='right'?sw-SIDE-win.w:Math.round(sw/2-win.w/2);
+  const y=edge==='top'?mb+(flush?0:GAP):sh-DOCKH-(flush?0:GAP)-win.h;
+  Object.assign(rwin.style,{left:x+'px',top:y+'px',width:win.w+'px',height:win.h+'px',padding:`${flush?0:(H-26)/2}px ${PAD}px`});
+  document.getElementById('wlabel').textContent=`native window ${win.w}×${win.h} @ ${x},${y}`}
+
+// ===================== the tooltip: the window grows to hold it (decision 7) =====================
+const tip=document.getElementById('tip');
+function showTip(target){
+  const text=target.dataset.tipText||(target.dataset.job?tipOf(jobs.find(j=>j.p+'/'+j.id===target.dataset.job)||{}):null);
+  if(!text||text.includes('undefined')){hideTip();return}
+  tip.textContent=text;tip.style.display='block';
+  tipRoom=tip.offsetHeight+10;place();
+  const r=target.getBoundingClientRect(),w=rwin.getBoundingClientRect();
+  let x=r.left-w.left+r.width/2-tip.offsetWidth/2;x=Math.max(2,Math.min(x,w.width-tip.offsetWidth-2));
+  // the tooltip may be wider than the window: the window is also widened (in the app, to the tip's width)
+  if(tip.offsetWidth+4>win.w){x=(win.w-tip.offsetWidth)/2}
+  tip.style.left=x+'px';
+  const gw=rwin.getBoundingClientRect(),rr=target.getBoundingClientRect();
+  tip.style.top=edge==='top'?(rr.bottom-gw.top+7)+'px':(rr.top-gw.top-tip.offsetHeight-7)+'px'}
+function hideTip(){tip.style.display='none';if(tipRoom){tipRoom=0;place()}}
+glass.addEventListener('mouseover',e=>{const t=e.target.closest('[data-job],[data-epic]');if(t)showTip(t);
+  const pr=e.target.closest('.proj');const p=pr?.querySelector('.pname')?.dataset.proj??null;
+  if(variant==='E'&&p!==hoverProj){hoverProj=p;render()}});
+glass.addEventListener('mouseout',e=>{const t=e.target.closest('[data-job],[data-epic]');if(t&&!t.contains(e.relatedTarget))hideTip()});
+rwin.addEventListener('mouseleave',()=>{hideTip();if(variant==='E'&&hoverProj){hoverProj=null;render()}});
+
+// ===================== clicks and the right-click menus (decision 7) =====================
+glass.addEventListener('click',e=>{
+  const n=e.target.closest('.need');if(n){const j=n.dataset.job;log(`click needs-you ${j} → open its T3 Code thread (else main window on ${j})`);return}
+  const p=e.target.closest('.pill');if(p){log(`click pill ${p.dataset.job} → show main window (open, or focus if open), select ${p.dataset.job}`);return}
+  const pn=e.target.closest('.pname');if(pn){log(`click "${PROJ[pn.dataset.proj].name}" → show main window on that project`)}});
+rwin.addEventListener('dblclick',e=>{if(!e.target.closest('.pill,.need,.pname'))log('double-click glass → show main window (open or focus)')});
+const menu=document.getElementById('menu');
+rwin.addEventListener('contextmenu',e=>{e.preventDefault();hideTip();
+  const j=e.target.closest('[data-job]'),ep=e.target.closest('[data-epic]');let html;
+  if(j)html=`<div class="hd">Job ${j.dataset.job}</div><div data-a="t3">Open in T3 Code</div><div data-a="copy">Copy Job ID</div>`;
+  else if(ep)html=`<div class="hd">Epic checkout-flow</div><div data-a="t3">Open in T3 Code</div><div data-a="copy">Copy Epic Name</div>`;
+  else html=`<div data-a="show">Show Andon</div><hr><div class="hd">Align</div>${['left','center','right'].map(a=>`<div data-al="${a}" class="${a===align?'chk':'unchk'}">${a[0].toUpperCase()+a.slice(1)}</div>`).join('')}
+    <hr><div class="hd">Edge</div>${['top','bottom'].map(a=>`<div data-edge="${a}" class="${a===edge?'chk':'unchk'}">${a==='top'?'Top, under the menu bar':'Bottom, above the Dock'}</div>`).join('')}
+    <hr><div class="hd">Move to display</div><div class="chk">Built-in Retina Display</div><div class="unchk">LG UltraFine</div><hr><div data-a="off">Turn Off Ribbon  ⇧⌘R</div>`;
+  menu.innerHTML=html;menu.style.display='block';
+  menu.style.left=Math.min(e.clientX,innerWidth-menu.offsetWidth-6)+'px';menu.style.top=Math.min(e.clientY,innerHeight-menu.offsetHeight-6)+'px'});
+menu.addEventListener('click',e=>{const d=e.target.closest('div');if(!d)return;
+  if(d.dataset.al)setAlign(d.dataset.al);else if(d.dataset.edge)setEdge(d.dataset.edge);else if(d.dataset.a)log(`menu → ${d.textContent.trim()}`);menu.style.display='none'});
+document.addEventListener('mousedown',e=>{if(!menu.contains(e.target))menu.style.display='none'});
+
+// ===================== prototype chrome =====================
+const $=id=>document.getElementById(id);
+const evs=[];function log(s){evs.unshift(`${String(minute).padStart(3,' ')}m  ${s}`);evs.length=Math.min(evs.length,9);$('ev').innerHTML=evs.map(x=>`<div class="e">${x.replace(/</g,'&lt;')}</div>`).join('')}
+function status(){const h=jobs.filter(j=>j.stage==='human').length;$('badge').textContent=h;$('badge').style.display=h?'':'none';
+  $('st').textContent=`variant ${variant} · align ${align} · edge ${edge} · live ${jobs.filter(j=>j.stage!=='merged').length}`;
+  const t=new Date(2026,11,2,9,41+minute);$('clk').textContent=t.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})}
+function setVariant(v){variant=v;document.body.className=document.body.className.replace(/\bv-\w\b/g,'').trim()+' v-'+v;
+  const u=new URL(location.href);u.searchParams.set('variant',v);history.replaceState(null,'',u);
+  $('vlabel').innerHTML=`${v} — ${VARIANTS[v].name}<small>${VARIANTS[v].q}</small>`;
+  glass.innerHTML='';win.w=0;hoverProj=null;render();log(`variant ${v} · ${VARIANTS[v].name}`)}
+const keys=Object.keys(VARIANTS);
+const cycle=d=>setVariant(keys[(keys.indexOf(variant)+d+keys.length)%keys.length]);
+$('prev').onclick=()=>cycle(-1);$('next').onclick=()=>cycle(1);
+addEventListener('keydown',e=>{if(e.target.closest?.('input,textarea,[contenteditable]'))return;if(e.key==='ArrowLeft')cycle(-1);if(e.key==='ArrowRight')cycle(1)});
+function setAlign(a){align=a;document.querySelectorAll('[data-al]').forEach(b=>b.classList.toggle('on',b.dataset.al===a));place();log(`align ${a}`)}
+function setEdge(a){edge=a;document.querySelectorAll('#panel [data-edge]').forEach(b=>b.classList.toggle('on',b.dataset.edge===a));place();log(`edge ${a}`)}
+document.querySelectorAll('#panel [data-al]').forEach(b=>b.onclick=()=>setAlign(b.dataset.al));
+document.querySelectorAll('#panel [data-edge]').forEach(b=>b.onclick=()=>setEdge(b.dataset.edge));
+let speed=1,timer=null,playing=true;
+const arm=()=>{clearInterval(timer);if(playing)timer=setInterval(step,1600/speed)};
+$('play').onclick=function(){playing=!playing;this.textContent=playing?'Pause':'Play';this.classList.toggle('on',playing);arm()};
+$('fast').onclick=function(){speed=speed===1?3:1;this.textContent=`Speed ${speed}×`;arm()};
+$('add').onclick=()=>{draining=false;$('drain').classList.remove('on');addJob();render();log('a job was claimed')};
+$('burst').onclick=()=>{draining=false;$('drain').classList.remove('on');for(let i=0;i<3;i++)addJob();render();log('three jobs claimed at once (one batched layout change)')};
+$('esc').onclick=()=>{const c=jobs.filter(j=>j.stage!=='human'&&j.stage!=='merged');if(c.length){const j=pick(c);escalate(j);render();log(`${j.p}/${j.id} needs you`)}};
+$('mergeOne').onclick=()=>{const c=jobs.filter(j=>j.stage!=='merged');if(c.length){const j=c.sort((a,b)=>rank(a)-rank(b))[0];merge(j);render();log(`${j.p}/${j.id} merged`)}};
+$('drain').onclick=function(){draining=!draining;this.classList.toggle('on',draining);if(draining){for(const j of jobs)if(j.stage!=='merged'){merge(j)}render();log('board drained: the ribbon hides')}};
+$('reset').onclick=()=>{reset();glass.innerHTML='';win.w=0;render();log('reset')};
+$('offline').onclick=function(){offline=!offline;this.classList.toggle('on',offline);render();log(offline?'service connection dropped':'service back')};
+$('peer').onclick=function(){peerDown=!peerDown;this.classList.toggle('on',peerDown);render();log(peerDown?'peer mac-mini down':'peer mac-mini live')};
+$('bounds').onclick=function(){showBounds=!showBounds;this.classList.toggle('on',showBounds);rwin.classList.toggle('bounds',showBounds)};
+$('app').onclick=function(){this.classList.toggle('on');screenEl.classList.toggle('noapp')};
+$('light').onclick=function(){this.classList.toggle('on');screenEl.classList.toggle('light')};
+$('notch').onclick=function(){this.classList.toggle('on');screenEl.classList.toggle('notched')};
+$('reduce').onclick=function(){this.classList.toggle('on');document.body.classList.toggle('reduced')};
+$('min').onclick=function(){$('panel').classList.toggle('collapsed');this.textContent=$('panel').classList.contains('collapsed')?'+':'–'};
+addEventListener('resize',place);
+if(new URLSearchParams(location.search).has('bounds'))$('bounds').click();
+setVariant(variant);arm();
+</script>
+</body></html>
