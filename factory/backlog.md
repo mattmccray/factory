@@ -9,3 +9,4 @@ One feature per line — what "done" looks like, not the history. Add lines with
 
 Lines are in dependency order. Fuzzy ones should go through `/factory explore` first.
 
+- [ ] Andon mini mode — the main window shrinks (⌘⇧M, title button, tray) to an interactive A2-style mini view floating on every Space and expands back unchanged; the desk widget and its toggles are removed and decision 10 is rewritten — brief: factory/briefs/andon-mini-mode.md
