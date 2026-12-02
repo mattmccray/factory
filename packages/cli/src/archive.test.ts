@@ -357,6 +357,7 @@ describe('factory archive (job 045)', () => {
     expect(tip()).toBe(commit);
   });
 
+  // Timeout: 50 retried git round-trips can pass bun's 5 s default under gate load (a ceiling, not a budget).
   test('job 046 AC4: a ref that never stops moving gives up naming factory/archive', async () => {
     await seedJob('001-stuck', 'merged');
     // A held ref lock makes every compare-and-swap update-ref fail, as a lost race does; no lock
@@ -371,7 +372,7 @@ describe('factory archive (job 045)', () => {
     expect(r.err[0]).toStartWith('001-stuck: factory/archive kept moving; gave up after 50 tries (');
     await rm(lock);
     expect(tip()).toBeNull();
-  });
+  }, 30_000);
 
   test('a symlink inside a job dir is not followed or copied', async () => {
     const id = '001-links';
