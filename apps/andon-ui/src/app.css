@@ -722,8 +722,9 @@ kbd { display: inline-block; min-width: 18px; padding: 0 5px; text-align: center
   position: absolute; overflow: hidden; color: rgba(255, 255, 255, .9); font-size: 11.5px; line-height: normal; cursor: default; }
 .rb.hidden { visibility: hidden; }
 .rb button { font: inherit; color: inherit; margin: 0; border: 0; background: none; cursor: pointer; }
-.rb-strip { position: absolute; left: 0; right: 0; top: 0; display: flex; align-items: center; justify-content: center; padding: 0 6px; }
-.rb.edge-bottom .rb-strip { top: auto; bottom: 0; }
+/* The strip sits inside the window's shadow margin (ribbon.ts SHADOW_MARGIN, passed in as --rb-ends and --rb-below): room at both ends, and below it at either edge. */
+.rb-strip { position: absolute; left: var(--rb-ends); right: var(--rb-ends); top: 0; display: flex; align-items: center; justify-content: center; padding: 0 6px; }
+.rb.edge-bottom .rb-strip { top: auto; bottom: var(--rb-below); }
 .rb.al-left .rb-strip { justify-content: flex-start; }
 .rb.al-right .rb-strip { justify-content: flex-end; }
 .rb-chips { display: flex; align-items: center; flex: none; height: 26px; white-space: nowrap; }
@@ -732,26 +733,29 @@ kbd { display: inline-block; min-width: 18px; padding: 0 5px; text-align: center
 .rb-probe .rb-slot { transition: none; }
 .rb-slot > * { width: max-content; }
 /* the A2 pill */
-.rb-pill { display: inline-flex; gap: 1.5px; padding: 0; vertical-align: middle; border-radius: 3px; flex: none; transition: box-shadow .5s ease; }
+.rb-pill { display: inline-flex; gap: 1.5px; padding: 0; border-radius: 3px; flex: none; transition: box-shadow .5s ease; }
 .rb-pill i { display: block; width: 6px; height: 10px; border-radius: 1.5px; background: rgba(255, 255, 255, .14); transition: background-color .5s ease; }
 .rb-pill i:first-child { border-radius: 3px 1.5px 1.5px 3px; }
 .rb-pill i:last-child { border-radius: 1.5px 3px 3px 1.5px; }
 .rb-pill i.f-done { background: rgba(255, 255, 255, .4); }
-.rb-pill.t-spec i.f-cur { background: var(--rb-spec); }
-.rb-pill.t-build i.f-cur { background: var(--rb-build); }
-.rb-pill.t-review i.f-cur { background: var(--rb-review); }
-.rb-pill.t-approve i.f-cur { background: var(--rb-approve); }
+.rb-pill.t-spec i.f-cur { background: var(--rb-spec); --rb-breathe-to: color-mix(in srgb, var(--rb-spec) 70%, #fff); }
+.rb-pill.t-build i.f-cur { background: var(--rb-build); --rb-breathe-to: color-mix(in srgb, var(--rb-build) 70%, #fff); }
+.rb-pill.t-review i.f-cur { background: var(--rb-review); --rb-breathe-to: color-mix(in srgb, var(--rb-review) 70%, #fff); }
+.rb-pill.t-approve i.f-cur { background: var(--rb-approve); --rb-breathe-to: color-mix(in srgb, var(--rb-approve) 70%, #fff); }
 .rb-pill.t-human i.f-cur { background: var(--rb-human); }
 .rb-pill.t-merged i { background: var(--rb-merged); }
 .rb-pill.t-merged { box-shadow: 0 0 8px color-mix(in srgb, var(--rb-merged) 70%, transparent); }
 .rb-pill:not(.t-merged):not(.t-human) i.f-cur { animation: rb-breathe 2.4s ease-in-out infinite; }
-@keyframes rb-breathe { 50% { filter: brightness(1.35); } }
+/* The current segment breathes its own color (to a lighter mix of it, per tone above), never a filter: a filter
+   puts it on its own compositing layer, where it snaps a pixel off its neighbors. */
+@keyframes rb-breathe { 50% { background-color: var(--rb-breathe-to); } }
 .rb-pills { display: inline-flex; align-items: center; }
-.rb-pills > .rb-slot { padding: 0 2px; }
+/* Pill rows are flex boxes centered vertically, never text lines: every pill sits on whole pixels. */
+.rb-pills > .rb-slot { display: flex; align-items: center; padding: 0 2px; }
 .rb-epic { display: inline-flex; align-items: center; padding: 2px 3px; border-radius: 5px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .22); margin-left: 2px; }
 .rb-prog { font-size: 9.5px; font-weight: 600; color: rgba(255, 255, 255, .55); padding: 0 2px 0 3px; font-variant-numeric: tabular-nums; }
 .rb .rb-name { padding: 0 6px 0 0; font-weight: 600; color: rgba(255, 255, 255, .7); }
-.rb .rb-name:hover { color: #fff; }
+.rb .rb-name:hover, .rb .rb-name.rb-hover { color: #fff; }
 .rb-name small { font-size: inherit; font-weight: 400; color: rgba(255, 255, 255, .45); }
 .rb-proj { display: inline-flex; align-items: center; }
 .rb .rb-need { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; }
@@ -765,6 +769,7 @@ kbd { display: inline-block; min-width: 18px; padding: 0 5px; text-align: center
 /* Capsules: a glass capsule per chip, see-through gaps; needs-you solid red */
 .rb.st-capsules .rb-chips > .rb-slot { padding: 0 3px; }
 .rb.st-capsules .rb-chips > .rb-slot > * { display: inline-flex; align-items: center; height: 24px; padding: 0 10px; border-radius: 12px; background: rgba(28, 28, 32, .62);
+  /* The drop shadow reaches 16px below the capsule and 10px past each end: the window keeps that room (ribbon.ts SHADOW_MARGIN). */
   -webkit-backdrop-filter: blur(30px) saturate(1.6); backdrop-filter: blur(30px) saturate(1.6); box-shadow: 0 0 0 .5px rgba(255, 255, 255, .16) inset, 0 6px 16px -6px rgba(0, 0, 0, .6); }
 .rb.st-capsules .rb-chips > .rb-slot > .rb-need { background: rgba(200, 40, 34, .85); color: #fff; }
 .rb.st-capsules .rb-need .dot { background: #fff; }
@@ -777,13 +782,13 @@ kbd { display: inline-block; min-width: 18px; padding: 0 5px; text-align: center
 .rb.st-bare .rb-need .age { color: rgba(255, 255, 255, .7); }
 .rb.st-bare .rb-need .dot { background: var(--rb-human); box-shadow: 0 0 6px var(--rb-human); animation: rb-pulse 1.6s ease-in-out infinite; }
 @keyframes rb-pulse { 50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--rb-human) 25%, transparent), 0 0 10px color-mix(in srgb, var(--rb-human) 90%, transparent); } }
-/* the tooltip and the drop-down, in the height the window borrows for them */
+/* the tooltip and the drop-down, in the height the window borrows for them, with room for their shadow (ribbon.ts OVERLAY_SHADOW) */
 .rb-tip, .rb-drop { position: absolute; z-index: 3; border-radius: 8px; color: #fff; background: rgba(40, 40, 44, .97); box-shadow: 0 0 0 .5px rgba(255, 255, 255, .18), 0 6px 18px rgba(0, 0, 0, .5); }
 .rb-tip.pending, .rb-drop.pending { visibility: hidden; }
 .rb-tip { white-space: pre; font-size: 11px; line-height: 1.4; padding: 6px 8px; pointer-events: none; }
 .rb-drop { padding: 6px 4px; font-size: 11.5px; min-width: 200px; }
 .rb-drop .rb-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 4px 8px; border-radius: 5px; white-space: nowrap; text-align: left; }
-.rb-drop .rb-row:hover { background: rgba(255, 255, 255, .08); }
+.rb-drop .rb-row:hover, .rb-drop .rb-row.rb-hover { background: rgba(255, 255, 255, .08); }
 .rb-drop .rb-row .rb-name { width: 120px; overflow: hidden; text-overflow: ellipsis; padding: 0; text-align: left; }
 .rb-drop .rb-row .rb-pills { gap: 5px; }
 .rb-need-row .dot { background: var(--rb-human); }

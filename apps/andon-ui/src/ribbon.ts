@@ -355,6 +355,22 @@ export const STRIP_HEIGHT = 30;
 export const GLASS_PAD = 6;
 /** The room between the strip and a tooltip or drop-down, which shows in borrowed height. */
 export const OVERLAY_GAP = 10;
+/**
+ * The capsules' drop shadow (app.css, `0 6px 16px -6px`): 16px past the capsule below it (its
+ * shadow side, at either edge) and 10px past each end. The window keeps this much transparent room
+ * below the strip and at both ends so the shadow shows in full; none is added above the strip.
+ * Bare's drop shadow is smaller, so the same margin fits it (one margin: the size never depends on
+ * the style).
+ */
+export const SHADOW_MARGIN: Readonly<{ below: number; ends: number }> = { below: 16, ends: 10 };
+/**
+ * A tooltip's or drop-down's shadow (app.css `.rb-tip, .rb-drop`, `0 6px 18px`): 12px above the
+ * panel, 24px below it, and 18px at each side. The height they borrow includes room for it, and
+ * `overlayPlace` keeps the panel that far inside the window.
+ */
+export const OVERLAY_SHADOW: Readonly<{ above: number; below: number; sides: number }> = { above: 12, below: 24, sides: 18 };
+/** The overlay's shadow room in borrowed height: the larger of its two vertical extents, so it fits at either edge. */
+const OVERLAY_ROOM = Math.max(OVERLAY_SHADOW.above, OVERLAY_SHADOW.below);
 /** The chips' width animation, and the batching window (the prototype's starting values). */
 export const MOTION_MS = 420;
 export const BATCH_MS = 150;
@@ -363,16 +379,22 @@ export const SETTLE_MS = 40;
 
 export const NO_SIZE: Size = { width: 0, height: 0 };
 
+/** The width the overflow plan may use for a window `width` wide: less the glass's padding and both shadow margins' ends. */
+export const stripAllowed = (width: number): number => Math.max(0, width - 2 * GLASS_PAD - 2 * SHADOW_MARGIN.ends);
+
 /**
  * The window's size for a strip `content` wide (0: nothing to show) and a shown tooltip or
- * drop-down (`overlay`, its own size, or null): the strip and the glass's padding, wide enough for
- * the overlay too, within `allowed`; the strip's height plus the overlay's borrowed height. Nothing
- * to show is `{ width: 0, height: 0 }` (the window hides).
+ * drop-down (`overlay`, its own size, or null): the strip, the glass's padding, and the shadow
+ * margin at both ends, wide enough for the overlay and its side shadow too, within `allowed`; the
+ * strip's height and the shadow margin below it, plus the overlay's borrowed height (the overlay,
+ * its gap, and its shadow's room). Nothing to show is `{ width: 0, height: 0 }` (the window hides).
  */
 export function windowSize(content: number, overlay: Size | null, allowed: number): Size {
   if (!(content > 0)) return NO_SIZE;
-  const width = Math.max(Math.ceil(content) + 2 * GLASS_PAD, overlay === null ? 0 : Math.ceil(overlay.width) + 2 * GLASS_PAD);
-  return { width: Math.min(width, Math.max(allowed, Math.ceil(content) + 2 * GLASS_PAD)), height: STRIP_HEIGHT + (overlay === null ? 0 : Math.ceil(overlay.height) + OVERLAY_GAP) };
+  const strip = Math.ceil(content) + 2 * GLASS_PAD + 2 * SHADOW_MARGIN.ends;
+  const width = Math.max(strip, overlay === null ? 0 : Math.ceil(overlay.width) + 2 * OVERLAY_SHADOW.sides);
+  const borrowed = overlay === null ? 0 : Math.ceil(overlay.height) + OVERLAY_GAP + OVERLAY_ROOM;
+  return { width: Math.min(width, Math.max(allowed, strip)), height: STRIP_HEIGHT + SHADOW_MARGIN.below + borrowed };
 }
 
 const sameSize = (a: Size, b: Size): boolean => a.width === b.width && a.height === b.height;
@@ -461,11 +483,148 @@ export function batcher(ms: number, timers: Timers, flush: () => void): Batcher 
 // ---- tooltips and drop-downs, in borrowed height ----
 
 /** Where a tooltip or drop-down sits in the window: centered on its anchor (`x`, `width` in the
- *  window) and kept inside the window's width; below the strip at the top edge, above it at the bottom edge. */
-export function overlayPlace(anchor: { x: number; width: number }, panel: Size, win: Size, edge: RibbonEdge, margin = 2): { x: number; y: number } {
-  const x = Math.round(Math.max(margin, Math.min(anchor.x + anchor.width / 2 - panel.width / 2, win.width - panel.width - margin)));
-  const y = edge === 'top' ? STRIP_HEIGHT + OVERLAY_GAP / 2 : win.height - STRIP_HEIGHT - OVERLAY_GAP / 2 - panel.height;
-  return { x, y: Math.round(Math.max(0, y)) };
+ *  window) and kept inside the window's width less its side shadow; clear of the strip and its
+ *  shadow margin, below it at the top edge and above it at the bottom edge, never so high that its
+ *  shadow leaves the window's top. */
+export function overlayPlace(anchor: { x: number; width: number }, panel: Size, win: Size, edge: RibbonEdge): { x: number; y: number } {
+  const side = OVERLAY_SHADOW.sides;
+  const x = Math.round(Math.max(side, Math.min(anchor.x + anchor.width / 2 - panel.width / 2, win.width - panel.width - side)));
+  const clear = STRIP_HEIGHT + SHADOW_MARGIN.below + OVERLAY_GAP / 2;
+  const y = edge === 'top' ? clear : win.height - clear - panel.height;
+  return { x, y: Math.round(Math.max(OVERLAY_SHADOW.above, y)) };
+}
+
+// ---- hover while Andon is inactive: the cursor poll ----
+
+/** How often the page reads the cursor while the Ribbon shows and the page doesn't have focus. */
+export const CURSOR_POLL_MS = 100;
+
+/** Where the cursor is: inside the window at `{ x, y }` (client coordinates), or outside it (null). */
+export type CursorAt = { x: number; y: number } | null;
+
+/** `tiny.app.mousePosition()`'s result, narrowed: inside the window at its `window.x/y`; outside
+ *  when `window` is null or `inside` is false; undefined for anything else (a failure). */
+export function cursorAt(v: unknown): CursorAt | undefined {
+  if (!isRecord(v) || !('window' in v)) return undefined;
+  const w = v.window;
+  if (w === null) return null;
+  if (!isRecord(w) || typeof w.inside !== 'boolean') return undefined;
+  if (!w.inside) return null;
+  return typeof w.x === 'number' && Number.isFinite(w.x) && typeof w.y === 'number' && Number.isFinite(w.y) ? { x: w.x, y: w.y } : undefined;
+}
+
+/** The page's cursor reader: the Mac app's `tiny.app.mousePosition` (found by narrowing the page's
+ *  `window.tiny`, passed in as `unknown`), or null in a browser or when it isn't there. */
+export function cursorReader(mode: ShellMode, host: unknown): (() => Promise<unknown>) | null {
+  if (mode !== 'mac' || !isRecord(host) || !isRecord(host.app)) return null;
+  const app = host.app;
+  const read = app.mousePosition;
+  if (typeof read !== 'function') return null;
+  return async () => {
+    const r: unknown = Reflect.apply(read, app, []);
+    return r;
+  };
+}
+
+/** What the cursor poll runs on: all injected, so a test drives it with a fake clock. */
+export interface CursorPollDeps<T> {
+  timers: Timers;
+  /** Reads the cursor (`tiny.app.mousePosition`); null when it isn't there (no poll). */
+  read: (() => Promise<unknown>) | null;
+  /** The Ribbon shows: the size asked isn't `{ width: 0, height: 0 }`. */
+  shown: () => boolean;
+  /** The page has focus (`document.hasFocus()`): real mouse events work. */
+  focused: () => boolean;
+  /** The element under a point inside the window, or null for none. */
+  hit: (x: number, y: number) => T | null;
+  /** The cursor moved onto `el` (as a mouseover). */
+  enter: (el: T) => void;
+  /** The cursor moved off `el` (as a mouseout). */
+  leave: (el: T) => void;
+  /** The cursor left the window (as a mouseleave). */
+  out: () => void;
+}
+
+export interface CursorPoll {
+  /** The Ribbon's shown state or the page's focus may have changed: start or stop to match. */
+  check(): void;
+  stop(): void;
+}
+
+/**
+ * Hover while Andon is inactive (macOS sends an inactive app's web views no mouse-moved events):
+ * every CURSOR_POLL_MS, only while the Ribbon shows and the page doesn't have focus, it reads the
+ * cursor and drives enter and leave as the element under it changes, and a window leave when it
+ * leaves the window. Once the page has focus or the Ribbon hides, it stops, and leaves what it
+ * entered; `check` starts it again when both hold once more. A missing or failing reader means no
+ * poll, never an error.
+ */
+export function cursorPoll<T>(d: CursorPollDeps<T>): CursorPoll {
+  let timer: unknown = null;
+  let busy = false;
+  let failed = false;
+  let current: T | null = null;
+  let inside = false;
+  const wanted = (): boolean => d.read !== null && !failed && d.shown() && !d.focused();
+  const release = (): void => {
+    const was = current;
+    current = null;
+    if (was !== null) d.leave(was);
+    if (inside) {
+      inside = false;
+      d.out();
+    }
+  };
+  const halt = (): void => {
+    if (timer !== null) d.timers.clear(timer);
+    timer = null;
+    release();
+  };
+  const land = (at: CursorAt): void => {
+    if (at === null) return release();
+    inside = true;
+    const next = d.hit(at.x, at.y);
+    if (next === current) return;
+    const was = current;
+    current = next;
+    if (was !== null) d.leave(was);
+    if (next !== null) d.enter(next);
+  };
+  const tick = (): void => {
+    timer = null;
+    const read = d.read;
+    if (read === null || !wanted()) return halt();
+    timer = d.timers.set(tick, CURSOR_POLL_MS);
+    if (busy) return;
+    busy = true;
+    const fail = (): void => {
+      busy = false;
+      failed = true;
+      halt();
+    };
+    let pending: Promise<unknown>;
+    try {
+      pending = read();
+    } catch {
+      return fail();
+    }
+    pending.then(
+      (v) => {
+        busy = false;
+        const at = cursorAt(v);
+        if (at === undefined) return fail();
+        if (timer !== null && wanted()) land(at);
+      },
+      fail,
+    );
+  };
+  return {
+    check() {
+      if (!wanted()) return halt();
+      if (timer === null) timer = d.timers.set(tick, CURSOR_POLL_MS);
+    },
+    stop: halt,
+  };
 }
 
 // ---- the Mac app ----
