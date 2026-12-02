@@ -506,20 +506,27 @@ describe('AC6: tinyjs.json', () => {
     expect(first('enterMini')).toBe('if (!fromMainWindow(meta)) return false;');
     expect(adapter).toContain('  enterMini: (params: unknown, app: MacApp, meta: unknown): Promise<boolean> => enterMini(params, app, meta),');
     expect(readFileSync(join(repoDir, 'apps', 'andon-ui', 'src', 'sidebar.ts'), 'utf8')).toContain(`export const ENTER_MINI_METHOD = '${ENTER_MINI_METHOD}';`);
-    const ui = readFileSync(join(repoDir, 'apps', 'andon-ui', 'src', 'widget.ts'), 'utf8');
+    // The page side is now the Ribbon's (andon-ribbon-page): it calls openJob and showAndon by the same
+    // names, and fitRibbon where the mini view called fitWidget (the Mac app's side is the Ribbon window's).
+    const ui = readFileSync(join(repoDir, 'apps', 'andon-ui', 'src', 'ribbon.ts'), 'utf8');
     expect(ui).toContain(`export const OPEN_JOB_METHOD = '${OPEN_JOB_METHOD}';`);
     expect(ui).toContain(`export const SHOW_ANDON_METHOD = '${SHOW_ANDON_METHOD}';`);
-    expect(ui).toContain(`export const FIT_WIDGET_METHOD = '${FIT_WIDGET_METHOD}';`);
+    expect(ui).toContain("export const FIT_RIBBON_METHOD = 'fitRibbon';");
+    expect(ui.includes(FIT_WIDGET_METHOD)).toBe(false);
   });
 
   test('100 AC4: the mini window loads the UI\'s mini view from the service, the page the UI mounts for it', () => {
     expect(miniUrl(DEFAULT_PORT)).toBe(`http://127.0.0.1:${DEFAULT_PORT}/?shell=mac&view=mini`);
     expect(MINI_QUERY).toBe('?shell=mac&view=mini');
+    // The UI mounts the Ribbon (andon-ribbon-page) where it mounted the mini view; the mini window's
+    // URL is the Ribbon window's to change.
     const ui = readFileSync(join(repoDir, 'apps', 'andon-ui', 'src', 'sidebar.ts'), 'utf8');
-    expect(ui.includes("view === 'mini'")).toBe(true);
+    expect(ui.includes("view === 'ribbon'")).toBe(true);
+    expect(ui.includes("view === 'mini'")).toBe(false);
     expect(ui.includes("'widget'")).toBe(false);
     const main = readFileSync(join(repoDir, 'apps', 'andon-ui', 'main.ts'), 'utf8');
-    expect(main.includes('MiniView')).toBe(true);
+    expect(main.includes('Ribbon')).toBe(true);
+    expect(main.includes('MiniView')).toBe(false);
     expect(main.includes('DeskWidget')).toBe(false);
   });
 

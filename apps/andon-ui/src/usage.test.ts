@@ -80,9 +80,9 @@ describe('the cells', () => {
   });
 });
 
-describe('the board, its popover, the mini view, and the Settled sheet show no token spend (094 AC7)', () => {
+describe('the board, its popover, the Ribbon, and the Settled sheet show no token spend (094 AC7)', () => {
   test('none of them reads usage', () => {
-    for (const f of ['Token.svelte', 'TokenPopover.svelte', 'SettledSheet.svelte', 'MiniView.svelte', 'board.ts', 'lanes.ts', 'widget.ts']) {
+    for (const f of ['Token.svelte', 'TokenPopover.svelte', 'SettledSheet.svelte', 'Ribbon.svelte', 'board.ts', 'lanes.ts', 'widget.ts', 'ribbon.ts']) {
       const text = readFileSync(join(import.meta.dir, f), 'utf8');
       expect({ f, usage: /usage|tokensOf|compactTokens|orchestrator/i.test(text) }).toEqual({ f, usage: false });
     }

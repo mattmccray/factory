@@ -223,7 +223,7 @@
     // File → New Exploration… and a project's right-click New Exploration… and Run Next: a request,
     // checked against the listed projects; anything else does nothing.
     const offStartWork = subscribe?.(START_WORK_EVENT, (data) => onstartwork(data));
-    // A mini view pill's click (100): the Mac app leaves mini mode, shows this window, and asks for that job; the
+    // A Ribbon pill's click (as the mini view's was, 100): the Mac app shows this window, and asks for that job; the
     // request is checked against the listed projects, and a job not on the board does nothing.
     const offOpenJob = subscribe?.(OPEN_JOB_EVENT, (data) => {
       const ref = openJobPush(data, ui.projects);
