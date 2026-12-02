@@ -1,6 +1,7 @@
 # The Ribbon page
 
-- Status: ready
+- Status: done
+- Job: 105-andon-ribbon-page (merged a1c14aa via epic andon-ribbon, 2026-12-02)
 - Sources: epic `factory/epics/andon-ribbon.md`; the chosen design `docs/design/ribbon/` (its
   README, `chosen/ribbon.html` and stills; the mockups it came from); Matt's feedback on
   2026-12-02 (he leaves mini mode on most of the time, but the floating panel always covers

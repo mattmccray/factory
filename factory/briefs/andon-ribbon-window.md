@@ -1,6 +1,7 @@
 # The Ribbon window
 
-- Status: ready
+- Status: done
+- Job: 106-andon-ribbon-window (merged 8636c46 via epic andon-ribbon, 2026-12-02)
 - Sources: epic `factory/epics/andon-ribbon.md`; `factory/briefs/andon-ribbon-page.md` (the page
   this window shows, and the boundary it pins); the chosen design `docs/design/ribbon/`;
   `factory/briefs/andon-mini-mode.md` (job 100) and `factory/briefs/andon-mini-resize.md` (job
