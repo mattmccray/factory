@@ -1,6 +1,7 @@
 # Ribbon polish
 
-- Status: ready
+- Status: done
+- Job: 107-ribbon-polish (merged add5599, 2026-12-02)
 - Sources: Matt's feedback on 2026-12-02 (a screenshot of an epic's chip with misaligned pills;
   tooltips that only work after clicking into Andon; the window's height clipping the capsule
   shadow); epic `factory/epics/andon-ribbon.md` (landed a9cb3f1), its briefs
