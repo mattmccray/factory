@@ -2,7 +2,7 @@
 // first, and `getAbout`'s answer (the Mac app's version and the repo page Help → Factory on GitHub
 // opens). backend.ts answers `getAbout` only for the About window, with the version build.ts fixes
 // into the bundle from apps/andon/package.json, and carries out `closeAbout` (Escape on the about
-// view) only for the About window, with no params.
+// view) only for the About window, with no params (`noParams`: none, null, or the bridge's `{}`).
 import { ABOUT_WINDOW_ID, GITHUB_URL } from './appmenu';
 import { isRecord } from './state';
 
@@ -24,5 +24,10 @@ export const aboutAnswer = (version: string): About => ({ version, github: GITHU
 /** The call came from the About window: Tiny's api meta names its id. Anything else is refused. */
 export const fromAboutWindow = (meta: unknown): boolean => isRecord(meta) && meta.window === ABOUT_WINDOW_ID;
 
-/** `closeAbout` takes no params: only a missing or null one is accepted. */
-export const noParams = (params: unknown): boolean => params === null || params === undefined;
+/** A no-param method's params check (`closeAbout`, `enterMini`, `showAndon`): accepts a missing or
+ *  null param, or an empty plain object, and refuses anything with a key, an array, or any other
+ *  value. The empty object is what a real call brings: the Tiny JS bridge (v0.78.0's
+ *  runtime/bridge.js) calls a handler as `fn(params ?? {}, app, meta)`, so a page that sends no
+ *  params, or null, reaches the handler with `{}`. */
+export const noParams = (params: unknown): boolean =>
+  params === null || params === undefined || (typeof params === 'object' && !Array.isArray(params) && Object.keys(params).length === 0);
