@@ -283,17 +283,17 @@ export function shellMode(search: string): ShellMode {
   return new URLSearchParams(search).get('shell') === 'mac' ? 'mac' : 'browser';
 }
 
-/** What the page shows: the board, or (in the Mac app's Settings, About, or mini window) the
- *  settings, about, or mini view. */
-export type AppView = 'board' | 'settings' | 'about' | 'mini';
+/** What the page shows: the board, or (in the Mac app's Settings, About, or Ribbon window) the
+ *  settings, about, or Ribbon view. */
+export type AppView = 'board' | 'settings' | 'about' | 'ribbon';
 
 /** `?shell=mac&view=settings` is the settings view, `?shell=mac&view=about` the about view, and
- *  `?shell=mac&view=mini` mini mode's view; every other URL (a plain browser with any `view` too)
+ *  `?shell=mac&view=ribbon` the Ribbon's view; every other URL (a plain browser with any `view` too)
  *  is the board. */
 export function appView(search: string): AppView {
   if (shellMode(search) !== 'mac') return 'board';
   const view = new URLSearchParams(search).get('view');
-  if (view === 'settings' || view === 'about' || view === 'mini') return view;
+  if (view === 'settings' || view === 'about' || view === 'ribbon') return view;
   return 'board';
 }
 
@@ -318,7 +318,7 @@ export const INSPECTOR_EVENT = 'inspector';
 /** The event the Mac app pushes for File → New Exploration… and a project's right-click New
  *  Exploration… and Run Next: `{ action, project }`, a request the page checks (startwork.ts `startWorkPush`). */
 export const START_WORK_EVENT = 'startwork';
-/** The event the Mac app pushes to the main window when a mini view pill is clicked:
+/** The event the Mac app pushes to the main window when a Ribbon pill is clicked:
  *  `{ project, id }`, a request the page checks (widget.ts `openJobPush`), then selects that job. */
 export const OPEN_JOB_EVENT = 'openjob';
 /** Every event the pages subscribe to: tinyjs.json's api gate names each as `event.<name>`, in this order. */

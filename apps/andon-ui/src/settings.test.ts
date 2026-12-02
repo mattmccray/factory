@@ -12,7 +12,7 @@ describe('035 AC6: which view a URL gets', () => {
   });
 
   test('every other URL is the board, including a plain browser with view=settings', () => {
-    for (const q of ['', '?', '?shell=mac', '?view=settings', '?view=widget', '?shell=browser&view=widget', '?shell=mac&view=widget', '?view=mini', '?shell=browser&view=mini', '?shell=mac&view=Mini', '?shell=mac&view=board', '?shell=mac&view=Settings', '?shell=mac&view=Widget', '?shell=mac&view=', '?shell=MAC&view=settings', '?shell=mac&view=settingsx', '?shell=mac&view=widgets']) {
+    for (const q of ['', '?', '?shell=mac', '?view=settings', '?view=widget', '?shell=browser&view=widget', '?shell=mac&view=widget', '?view=mini', '?view=ribbon', '?shell=mac&view=mini', '?shell=mac&view=Ribbon', '?shell=browser&view=mini', '?shell=mac&view=Mini', '?shell=mac&view=board', '?shell=mac&view=Settings', '?shell=mac&view=Widget', '?shell=mac&view=', '?shell=MAC&view=settings', '?shell=mac&view=settingsx', '?shell=mac&view=widgets']) {
       expect({ q, v: appView(q) }).toEqual({ q, v: 'board' });
     }
   });
@@ -147,8 +147,10 @@ describe('100 AC7: no desk widget setting in the page', () => {
     for (const gone of ['desk widget', 'deskWidget', 'DESK_WIDGET_EVENT', 'setDeskWidget']) expect({ gone, found: view.includes(gone) }).toEqual({ gone, found: false });
   });
 
-  test('only shell=mac together with view=mini is the mini view; view=widget is the board', () => {
-    for (const q of ['?shell=mac&view=mini', '?view=mini&shell=mac', '?shell=mac&view=mini&x=1']) expect({ q, v: appView(q) }).toEqual({ q, v: 'mini' });
+  test('only shell=mac together with view=ribbon is the Ribbon; view=mini and view=widget are the board', () => {
+    for (const q of ['?shell=mac&view=ribbon', '?view=ribbon&shell=mac', '?shell=mac&view=ribbon&x=1']) expect({ q, v: appView(q) }).toEqual({ q, v: 'ribbon' });
     expect(appView('?shell=mac&view=widget')).toBe('board');
+    expect(appView('?shell=mac&view=mini')).toBe('board');
+    expect(appView('?view=ribbon')).toBe('board');
   });
 });

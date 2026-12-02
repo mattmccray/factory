@@ -706,68 +706,83 @@ kbd { display: inline-block; min-width: 18px; padding: 0 5px; text-align: center
 .bhits .bt { font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bhits .bp { grid-column: 2; font-size: 10.5px; color: var(--label3); }
 
-/* ── the mini view (100), in the desk widget's look (092; design A2, docs/design/desk-widget/chosen/desk-widget.html) ──
-   A glass panel in a transparent, frameless window the Mac app fits to it. Each job is a pill of four
-   segments in Andon's stage palette (spec teal, build indigo, review purple, approve blue); needs-you
-   red with a red glow; just merged green. Colors, enter, exit, and reflow animate (off under reduced motion).
-   The glass fills the window's width (resized by hand, 240–640) and is as tall as its content (no floor
-   but the empty panel's), up to the window: past it, the rows scroll and the footer stays pinned. Its
-   level of detail follows the width (104): `.compact` shortens the labels, `.detailed` lays out a line per job. */
-.dw { --dw-spec: var(--teal); --dw-build: var(--indigo); --dw-review: var(--purple); --dw-approve: var(--blue); --dw-human: var(--red); --dw-merged: var(--green);
-  position: absolute; top: 0; left: 0; right: 0; display: flex; flex-direction: column; max-height: 100vh; margin: 0; padding: 14px 14px 34px; border-radius: 22px; overflow: hidden;
-  background: color-mix(in srgb, var(--win) 80%, transparent); -webkit-backdrop-filter: blur(30px) saturate(1.6); backdrop-filter: blur(30px) saturate(1.6);
-  box-shadow: inset 0 0 0 .5px var(--sep2); color: var(--label); cursor: default; }
-.dw.empty { min-height: 64px; }
-.dw-rows, .dw-foot { transition: opacity .4s; }
-.dw.empty .dw-rows, .dw.empty .dw-foot { opacity: 0; pointer-events: none; }
-.dw-empty { position: absolute; inset: 0; margin: 0; display: flex; align-items: center; justify-content: center; font-size: 10.5px; color: var(--label3); opacity: 0; transition: opacity .4s; pointer-events: none; }
-.dw.empty .dw-empty { opacity: 1; }
-.dw-rows { display: flex; flex-direction: column; gap: 10px; }
-/* the rows scroll past the cap; the margin and padding cancel, leaving room for the pills' glow */
-.dw-rows { flex: 0 1 auto; min-height: 0; margin: -10px; padding: 10px; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; }
-.dw-row { display: flex; align-items: center; gap: 8px; min-height: 16px; }
-.dw-label { width: 84px; flex: none; font-size: 10.5px; font-weight: 600; color: var(--label2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.dw-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
-.dw-item { display: inline-flex; }
-.dw-epic { display: inline-flex; gap: 3px; padding: 3px; border-radius: 7px; box-shadow: inset 0 0 0 1px var(--sep2); }
-.dw-pill { display: inline-flex; gap: 2px; padding: 0; margin: 0; border: 0; border-radius: 4px; background: none; transition: box-shadow .5s ease; }
-.dw-pill:focus-visible { outline-offset: 2px; }
-.dw-pill i { display: block; width: 9px; height: 12px; border-radius: 2px; background: var(--label4); transition: background-color .5s ease; }
-.dw-epic .dw-pill i { width: 6px; height: 9px; }
-.dw-pill i:first-child { border-radius: 4px 2px 2px 4px; }
-.dw-pill i:last-child { border-radius: 2px 4px 4px 2px; }
-.dw-pill i.f-done { background: var(--label3); }
-.dw-pill.t-spec i.f-cur { background: var(--dw-spec); }
-.dw-pill.t-build i.f-cur { background: var(--dw-build); }
-.dw-pill.t-review i.f-cur { background: var(--dw-review); }
-.dw-pill.t-approve i.f-cur { background: var(--dw-approve); }
-.dw-pill.t-human i.f-cur { background: var(--dw-human); }
-.dw-pill.t-human { box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--dw-human) 55%, transparent), 0 0 10px color-mix(in srgb, var(--dw-human) 50%, transparent); }
-.dw-pill.t-merged i { background: var(--dw-merged); }
-.dw-pill.t-merged { box-shadow: 0 0 10px color-mix(in srgb, var(--dw-merged) 60%, transparent); }
-.dw-foot { position: absolute; left: 14px; right: 14px; bottom: 11px; display: flex; justify-content: space-between; font-size: 10px; color: var(--label3); }
-.dw-foot b { color: var(--red-ink); font-weight: 600; }
-.dw-foot b.zero { color: inherit; font-weight: 400; }
-/* The expand button: in the top-right corner, shown while the pointer is over the glass (or it has focus). */
-.dw-expand { position: absolute; top: 8px; right: 8px; z-index: 3; display: flex; align-items: center; justify-content: center; width: 20px; height: 20px; margin: 0; padding: 0; border: 0; border-radius: 6px;
-  background: var(--ctl); color: var(--label2); opacity: 0; transition: opacity .2s; }
-.dw:hover .dw-expand, .dw-expand:focus-visible { opacity: 1; }
-.dw-expand:hover { color: var(--label); }
-.dw-expand svg { width: 12px; height: 12px; }
-/* compact (240–299): pills only, the project labels shortened */
-.dw.compact .dw-label { width: 56px; }
-/* detailed (460–640): the project's label over a line per job (pill, title, short status); an epic's
-   name over its members' lines, indented */
-.dw.detailed .dw-row { flex-direction: column; align-items: stretch; gap: 4px; }
-.dw.detailed .dw-label { width: auto; }
-.dw-lines { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.dw-group { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.dw-group-name { font-size: 10.5px; font-weight: 600; color: var(--label3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.dw-line { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 16px; }
-.dw-line.indent { padding-left: 12px; }
-.dw-line .dw-pill { flex: none; }
-.dw-title { flex: 1 1 auto; min-width: 0; font-size: 11px; color: var(--label); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.dw-status { flex: 0 1 auto; max-width: 45%; min-width: 0; font-size: 10.5px; color: var(--label3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.dw-status.urgent { color: var(--red-ink); }
-.dw-tip { position: absolute; z-index: 2; max-width: 300px; padding: 6px 8px; border-radius: 7px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; line-height: 1.35;
-  background: var(--raised); color: var(--label); box-shadow: var(--shadow-raised); pointer-events: none; }
+/* ── the Ribbon (brief andon-ribbon-page; docs/design/ribbon/chosen/ribbon.html) ──
+   A thin strip of chips in a transparent, frameless window the page sizes (grow early, shrink late):
+   `.rb` is the box of the size the page asked for, the strip at its top or bottom edge, the chips
+   placed in it by alignment. Each chip sits in a `.rb-slot` whose width animates (grow in from zero,
+   shrink out to zero, or to a new width) while its neighbors slide; reduced motion makes it instant.
+   Pills are the A2 pill (092) in Andon's stage palette. Two styles: Capsules (a glass capsule per
+   chip, see-through gaps, needs-you solid red) and Bare (no glass, the marks and text with a shadow,
+   needs-you a pulsing red dot and a red-tinted reason). Tooltips and drop-downs show in borrowed height. */
+.rb { --rb-spec: var(--teal); --rb-build: var(--indigo); --rb-review: var(--purple); --rb-approve: var(--blue); --rb-human: var(--red); --rb-merged: var(--green); --rb-dur: 420ms;
+  position: absolute; overflow: hidden; color: rgba(255, 255, 255, .9); font-size: 11.5px; line-height: normal; cursor: default; }
+.rb.hidden { visibility: hidden; }
+.rb button { font: inherit; color: inherit; margin: 0; border: 0; background: none; cursor: pointer; }
+.rb-strip { position: absolute; left: 0; right: 0; top: 0; display: flex; align-items: center; justify-content: center; padding: 0 6px; }
+.rb.edge-bottom .rb-strip { top: auto; bottom: 0; }
+.rb.al-left .rb-strip { justify-content: flex-start; }
+.rb.al-right .rb-strip { justify-content: flex-end; }
+.rb-chips { display: flex; align-items: center; flex: none; height: 26px; white-space: nowrap; }
+.rb-probe { position: absolute; left: -20000px; top: 0; width: max-content; visibility: hidden; pointer-events: none; }
+.rb-slot { display: block; flex: none; overflow-x: clip; overflow-y: visible; transition: width var(--rb-dur) cubic-bezier(.2, .8, .2, 1); }
+.rb-probe .rb-slot { transition: none; }
+.rb-slot > * { width: max-content; }
+/* the A2 pill */
+.rb-pill { display: inline-flex; gap: 1.5px; padding: 0; vertical-align: middle; border-radius: 3px; flex: none; transition: box-shadow .5s ease; }
+.rb-pill i { display: block; width: 6px; height: 10px; border-radius: 1.5px; background: rgba(255, 255, 255, .14); transition: background-color .5s ease; }
+.rb-pill i:first-child { border-radius: 3px 1.5px 1.5px 3px; }
+.rb-pill i:last-child { border-radius: 1.5px 3px 3px 1.5px; }
+.rb-pill i.f-done { background: rgba(255, 255, 255, .4); }
+.rb-pill.t-spec i.f-cur { background: var(--rb-spec); }
+.rb-pill.t-build i.f-cur { background: var(--rb-build); }
+.rb-pill.t-review i.f-cur { background: var(--rb-review); }
+.rb-pill.t-approve i.f-cur { background: var(--rb-approve); }
+.rb-pill.t-human i.f-cur { background: var(--rb-human); }
+.rb-pill.t-merged i { background: var(--rb-merged); }
+.rb-pill.t-merged { box-shadow: 0 0 8px color-mix(in srgb, var(--rb-merged) 70%, transparent); }
+.rb-pill:not(.t-merged):not(.t-human) i.f-cur { animation: rb-breathe 2.4s ease-in-out infinite; }
+@keyframes rb-breathe { 50% { filter: brightness(1.35); } }
+.rb-pills { display: inline-flex; align-items: center; }
+.rb-pills > .rb-slot { padding: 0 2px; }
+.rb-epic { display: inline-flex; align-items: center; padding: 2px 3px; border-radius: 5px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .22); margin-left: 2px; }
+.rb-prog { font-size: 9.5px; font-weight: 600; color: rgba(255, 255, 255, .55); padding: 0 2px 0 3px; font-variant-numeric: tabular-nums; }
+.rb .rb-name { padding: 0 6px 0 0; font-weight: 600; color: rgba(255, 255, 255, .7); }
+.rb .rb-name:hover { color: #fff; }
+.rb-name small { font-size: inherit; font-weight: 400; color: rgba(255, 255, 255, .45); }
+.rb-proj { display: inline-flex; align-items: center; }
+.rb .rb-need { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; }
+.rb-need .dot, .rb-need-row .dot { width: 7px; height: 7px; border-radius: 50%; }
+.rb-need .sep { opacity: .6; }
+.rb-need .age { font-variant-numeric: tabular-nums; }
+.rb-off { display: inline-flex; align-items: center; gap: 6px; color: rgba(255, 255, 255, .6); }
+.rb-off .dot { width: 7px; height: 7px; border-radius: 50%; background: #8e8e93; }
+.rb .rb-more { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; color: rgba(255, 255, 255, .8); }
+.rb .chev { font-size: 8px; opacity: .6; }
+/* Capsules: a glass capsule per chip, see-through gaps; needs-you solid red */
+.rb.st-capsules .rb-chips > .rb-slot { padding: 0 3px; }
+.rb.st-capsules .rb-chips > .rb-slot > * { display: inline-flex; align-items: center; height: 24px; padding: 0 10px; border-radius: 12px; background: rgba(28, 28, 32, .62);
+  -webkit-backdrop-filter: blur(30px) saturate(1.6); backdrop-filter: blur(30px) saturate(1.6); box-shadow: 0 0 0 .5px rgba(255, 255, 255, .16) inset, 0 6px 16px -6px rgba(0, 0, 0, .6); }
+.rb.st-capsules .rb-chips > .rb-slot > .rb-need { background: rgba(200, 40, 34, .85); color: #fff; }
+.rb.st-capsules .rb-need .dot { background: #fff; }
+.rb.st-capsules .rb-need .why, .rb.st-capsules .rb-need .age { color: rgba(255, 255, 255, .85); }
+/* Bare: no glass, the marks and text with a shadow; needs-you a pulsing red dot and a red-tinted reason */
+.rb.st-bare .rb-glass { filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, .85)) drop-shadow(0 0 6px rgba(0, 0, 0, .45)); }
+.rb.st-bare .rb-chips > .rb-slot > * { display: inline-flex; align-items: center; height: 24px; padding: 0 8px; }
+.rb.st-bare .rb-name, .rb.st-bare .rb-more, .rb.st-bare .rb-need { color: #fff; }
+.rb.st-bare .rb-need .why { color: #ffb4ad; }
+.rb.st-bare .rb-need .age { color: rgba(255, 255, 255, .7); }
+.rb.st-bare .rb-need .dot { background: var(--rb-human); box-shadow: 0 0 6px var(--rb-human); animation: rb-pulse 1.6s ease-in-out infinite; }
+@keyframes rb-pulse { 50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--rb-human) 25%, transparent), 0 0 10px color-mix(in srgb, var(--rb-human) 90%, transparent); } }
+/* the tooltip and the drop-down, in the height the window borrows for them */
+.rb-tip, .rb-drop { position: absolute; z-index: 3; border-radius: 8px; color: #fff; background: rgba(40, 40, 44, .97); box-shadow: 0 0 0 .5px rgba(255, 255, 255, .18), 0 6px 18px rgba(0, 0, 0, .5); }
+.rb-tip.pending, .rb-drop.pending { visibility: hidden; }
+.rb-tip { white-space: pre; font-size: 11px; line-height: 1.4; padding: 6px 8px; pointer-events: none; }
+.rb-drop { padding: 6px 4px; font-size: 11.5px; min-width: 200px; }
+.rb-drop .rb-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 4px 8px; border-radius: 5px; white-space: nowrap; text-align: left; }
+.rb-drop .rb-row:hover { background: rgba(255, 255, 255, .08); }
+.rb-drop .rb-row .rb-name { width: 120px; overflow: hidden; text-overflow: ellipsis; padding: 0; text-align: left; }
+.rb-drop .rb-row .rb-pills { gap: 5px; }
+.rb-need-row .dot { background: var(--rb-human); }
+.rb-need-row .why { color: rgba(255, 255, 255, .65); }
+.rb-need-row .age { margin-left: auto; color: rgba(255, 255, 255, .5); font-variant-numeric: tabular-nums; }
+.rb-hd { padding: 2px 8px 4px; font-size: 10px; color: rgba(255, 255, 255, .45); text-transform: uppercase; letter-spacing: .06em; }
