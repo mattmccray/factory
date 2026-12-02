@@ -9,7 +9,7 @@
   ],
   "scripts": {
     "test": "bun test --pass-with-no-tests ./packages ./apps ./scripts",
-    "check": "tsc --noEmit && bun run --cwd apps/andon-ui check",
+    "check": "tsc --noEmit && bun run --cwd apps/andon check && bun run --cwd apps/andon-ui check",
     "cli:link": "cd packages/cli && bun link",
     "andon": "bun run --cwd apps/andon dev",
     "andon:build": "bun run andon:ui:build && bun run --cwd apps/andon build",

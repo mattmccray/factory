@@ -17,7 +17,7 @@ app's own pages and the origins `"api"` trusts: `tiny.proxyURL`'s
 `tiny-media://` proxy (cross-origin http(s) reads, macOS + Linux;
 `media.proxy`) and mic/camera (`media.microphone` / `media.camera`).
 
-Current release: 0.68.0. App floors: macOS 15+ — a default build opens only
+Current release: 0.70.3. App floors: macOS 15+ — a default build opens only
 on the build Mac's CPU (`build --arch arm64|x86_64` or `--universal` for the
 other); Windows 10/11 (WebView2), x64 or arm64 per the tinyjs install; Linux glibc 2.35+ (Ubuntu 22.04 / Debian 12
 / Mint 21 and up).
@@ -85,6 +85,11 @@ tinyjs.json          { name, title, size, id, version, icon?,
                        openFolders?: true, readAccess?: true | "/path",
                        userAgent?: "…", activation?: "accessory",
                        mainWindow?: false,  // no main window/WebView (tray agents)
+                       pageOrigin?: "app",  // pages at app://localhost/, not file://:
+                                            // real origin, history-mode routers
+                                            // (build with base '/'), fetch('/x.json').
+                                            // Switching EMPTIES localStorage/IndexedDB
+                                            // (new origin): move data to tiny.store first
                        offscreenRescue?: false, windowPlacement?: true,
                        contextMenu?: false, audioTap?: "app" | "system",
                        audioTapReason?: "why", about?: "menu",
@@ -99,7 +104,7 @@ tinyjs.json          { name, title, size, id, version, icon?,
                        chrome?: { frame, windowControls, windowControlsPos,
                                   transparent, vibrancy, squareCorners,
                                   acceptsFirstMouse, menu },
-                       signIdentity?, notarize?: { profile },
+                       signIdentity?, notarize?: { profile, keychain? },
                        backend?: "backend/main.ts",   // .ts → esbuild bundle;
                                       // default src/backend/main.{js,ts}, then
                                       // src/main.{js,ts} (pre-0.52), backend/main.{js,ts}

@@ -28,6 +28,18 @@ interface Failures {
   show?: boolean;
 }
 
+/** A fake `app.quit` that records each call. Tiny 0.78 overloads `TinyApp.quit` (plain, and
+ *  `{ ask: true }` resolving whether the quit went ahead), so a one-signature arrow no longer fits. */
+function fakeQuit(record: () => void): MacApp['quit'] {
+  function quit(): void;
+  function quit(opts: { ask: true }): Promise<boolean>;
+  function quit(opts?: { ask: true }): void | Promise<boolean> {
+    record();
+    return opts === undefined ? undefined : Promise.resolve(true);
+  }
+  return quit;
+}
+
 function fakeApp(state: MacWinState | null, fail: Failures = {}): { app: MacApp; calls: string[] } {
   const calls: string[] = [];
   const op = (name: string, failing: boolean | undefined): void => {
@@ -68,7 +80,7 @@ function fakeApp(state: MacWinState | null, fail: Failures = {}): { app: MacApp;
     windows: async () => ['main'],
     win: { open: (id) => calls.push(`win.open(${id})`) },
     setHideOnClose: () => calls.push('setHideOnClose'),
-    quit: () => calls.push('quit'),
+    quit: fakeQuit(() => calls.push('quit')),
     reload: async () => void calls.push('reload'),
     push: () => calls.push('push'),
     menu: { set: () => calls.push('menu.set'), update: () => calls.push('menu.update'), setContext: () => calls.push('menu.setContext') },
@@ -350,7 +362,7 @@ function windowApp(): { app: MacApp; reloads: (string | undefined)[]; evals: str
   const base = l.app.window;
   l.app.window = (id) => ({ ...base(id), eval: (js) => void evals.push(`${id}:${js}`) });
   l.app.reload = async (html) => void reloads.push(html);
-  l.app.quit = () => void reopened.push('quit');
+  l.app.quit = fakeQuit(() => reopened.push('quit'));
   l.app.win = { open: (id) => void reopened.push(`win.open(${id})`) };
   return { app: l.app, reloads, evals, trays: l.trays, icons: l.icons, reopened };
 }
@@ -485,7 +497,7 @@ function menuApp(stored: unknown): { app: MacApp; log: unknown[][]; store: Map<s
     },
   };
   app.push = (event, data) => void log.push(['push', event, data]);
-  app.quit = () => void log.push(['quit']);
+  app.quit = fakeQuit(() => log.push(['quit']));
   app.shell = {
     open: async (target) => {
       log.push(['shell.open', target]);
