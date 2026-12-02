@@ -5,19 +5,26 @@ import { HUB, LOCAL_FACTORY, LOCAL_NOTES, MINUTE, NOW, STUDIO_FACTORY, before, b
 import { ALL, boardJobs } from './projects';
 import {
   BATCH_MS,
+  CURSOR_POLL_MS,
   FIT_RIBBON_METHOD,
   FULL_PLAN,
+  GLASS_PAD,
   NO_SIZE,
   OPEN_JOB_METHOD,
   OPEN_PROJECT_METHOD,
   OPEN_THREAD_METHOD,
   OVERLAY_GAP,
+  OVERLAY_SHADOW,
   RIBBON_EVENT,
   SETTLE_MS,
+  SHADOW_MARGIN,
   SHOW_ANDON_METHOD,
   STRIP_HEIGHT,
   batcher,
   chipPills,
+  cursorAt,
+  cursorPoll,
+  cursorReader,
   firstWords,
   formKey,
   forms,
@@ -32,6 +39,7 @@ import {
   shortName,
   sizer,
   sizingPlan,
+  stripAllowed,
   stripWidth,
   waitText,
   windowSize,
@@ -326,9 +334,11 @@ describe('AC3: grow early, shrink late', () => {
   });
 
   test('a tooltip or drop-down adds its borrowed height, released when it hides; nothing to show is { width: 0, height: 0 }', () => {
-    expect(windowSize(300, null, 1440)).toEqual({ width: 312, height: STRIP_HEIGHT });
-    expect(windowSize(300, { width: 180, height: 50 }, 1440)).toEqual({ width: 312, height: STRIP_HEIGHT + 50 + OVERLAY_GAP });
-    expect(windowSize(100, { width: 220, height: 50 }, 1440)).toEqual({ width: 232, height: STRIP_HEIGHT + 50 + OVERLAY_GAP }); // a tooltip wider than the strip
+    const base = STRIP_HEIGHT + SHADOW_MARGIN.below;
+    const borrowed = 50 + OVERLAY_GAP + Math.max(OVERLAY_SHADOW.above, OVERLAY_SHADOW.below);
+    expect(windowSize(300, null, 1440)).toEqual({ width: 300 + 2 * GLASS_PAD + 2 * SHADOW_MARGIN.ends, height: base });
+    expect(windowSize(300, { width: 180, height: 50 }, 1440)).toEqual({ width: 332, height: base + borrowed });
+    expect(windowSize(100, { width: 220, height: 50 }, 1440)).toEqual({ width: 220 + 2 * OVERLAY_SHADOW.sides, height: base + borrowed }); // a tooltip wider than the strip
     expect(windowSize(100, { width: 2000, height: 50 }, 1440).width).toBe(1440);
     expect(windowSize(0, null, 1440)).toEqual(NO_SIZE);
     const clock = fakeClock();
@@ -337,16 +347,386 @@ describe('AC3: grow early, shrink late', () => {
     s.update(windowSize(300, null, 1440), 0);
     s.update(windowSize(300, { width: 180, height: 50 }, 1440), 0); // the tooltip shows
     s.update(windowSize(300, null, 1440), 0); // and hides
-    expect(asks.map((a) => a.height)).toEqual([STRIP_HEIGHT, STRIP_HEIGHT + 60, STRIP_HEIGHT]);
+    expect(asks.map((a) => a.height)).toEqual([base, base + borrowed, base]);
   });
 
-  test('a tooltip sits below the strip at the top edge and above it at the bottom edge, inside the window', () => {
-    const win = { width: 400, height: STRIP_HEIGHT + 60 };
+  test('a tooltip sits below the strip at the top edge and above it at the bottom edge, inside the window less its shadow', () => {
     const panel = { width: 120, height: 50 };
-    expect(overlayPlace({ x: 100, width: 20 }, panel, win, 'top')).toEqual({ x: 50, y: STRIP_HEIGHT + OVERLAY_GAP / 2 });
-    expect(overlayPlace({ x: 100, width: 20 }, panel, win, 'bottom')).toEqual({ x: 50, y: 5 });
-    expect(overlayPlace({ x: 0, width: 20 }, panel, win, 'top').x).toBe(2);
-    expect(overlayPlace({ x: 390, width: 10 }, panel, win, 'top').x).toBe(400 - 120 - 2);
+    const win = { width: 400, height: windowSize(300, panel, 1440).height };
+    const clear = STRIP_HEIGHT + SHADOW_MARGIN.below;
+    expect(overlayPlace({ x: 100, width: 20 }, panel, win, 'top')).toEqual({ x: 50, y: clear + OVERLAY_GAP / 2 });
+    expect(overlayPlace({ x: 100, width: 20 }, panel, win, 'bottom')).toEqual({ x: 50, y: win.height - clear - OVERLAY_GAP / 2 - panel.height });
+    expect(overlayPlace({ x: 0, width: 20 }, panel, win, 'top').x).toBe(OVERLAY_SHADOW.sides);
+    expect(overlayPlace({ x: 390, width: 10 }, panel, win, 'top').x).toBe(400 - 120 - OVERLAY_SHADOW.sides);
+  });
+});
+
+describe('ribbon-polish AC3: room for the shadow', () => {
+  test('SHADOW_MARGIN matches the capsules\' CSS shadow (0 6px 16px -6px), and OVERLAY_SHADOW the overlay\'s (0 6px 18px)', () => {
+    expect(SHADOW_MARGIN).toEqual({ below: 16, ends: 10 });
+    expect(SHADOW_MARGIN.below).toBe(6 + 16 - 6); // offset + blur + spread
+    expect(SHADOW_MARGIN.ends).toBe(16 - 6); // blur + spread
+    expect(OVERLAY_SHADOW).toEqual({ above: 18 - 6, below: 18 + 6, sides: 18 });
+    const c = readFileSync(join(import.meta.dir, 'app.css'), 'utf8');
+    expect(c).toContain('0 6px 16px -6px rgba(0, 0, 0, .6)');
+    expect(c).toMatch(/SHADOW_MARGIN[^*]*\*\/\s*\n[^\n]*0 6px 16px -6px/); // a comment next to the shadow names the constant
+    expect(c).toMatch(/OVERLAY_SHADOW[\s\S]{0,200}\.rb-tip, \.rb-drop \{[^}]*0 6px 18px/);
+  });
+
+  test('no overlay: the strip, its glass padding, and both end margins wide; the strip and the margin below tall; the same at either edge', () => {
+    for (const content of [1, 87.5, 300, 900]) {
+      expect(windowSize(content, null, 1440)).toEqual({ width: Math.ceil(content) + 2 * GLASS_PAD + 2 * SHADOW_MARGIN.ends, height: STRIP_HEIGHT + SHADOW_MARGIN.below });
+    }
+    expect(windowSize(0, { width: 100, height: 40 }, 1440)).toEqual(NO_SIZE);
+    expect(windowSize(-3, null, 1440)).toEqual(NO_SIZE);
+  });
+
+  test('with an overlay, the panel and its shadow fit inside the window, clear of the strip and its shadow margin, at both edges', () => {
+    for (const panel of [{ width: 120, height: 50 }, { width: 260, height: 140 }, { width: 80, height: 22 }]) {
+      for (const content of [100, 400]) {
+        const win = windowSize(content, panel, 1440);
+        expect(win.height).toBe(STRIP_HEIGHT + SHADOW_MARGIN.below + panel.height + OVERLAY_GAP + Math.max(OVERLAY_SHADOW.above, OVERLAY_SHADOW.below));
+        for (const anchor of [{ x: 0, width: 10 }, { x: win.width / 2, width: 30 }, { x: win.width - 5, width: 5 }]) {
+          const top = overlayPlace(anchor, panel, win, 'top');
+          expect(top.y).toBeGreaterThanOrEqual(STRIP_HEIGHT + SHADOW_MARGIN.below); // clear of the strip and its shadow
+          expect(top.y + panel.height + OVERLAY_SHADOW.below).toBeLessThanOrEqual(win.height); // its shadow inside
+          const bottom = overlayPlace(anchor, panel, win, 'bottom');
+          expect(bottom.y - OVERLAY_SHADOW.above).toBeGreaterThanOrEqual(0);
+          expect(bottom.y + panel.height).toBeLessThanOrEqual(win.height - STRIP_HEIGHT - SHADOW_MARGIN.below);
+          for (const at of [top, bottom]) {
+            expect(at.x).toBeGreaterThanOrEqual(OVERLAY_SHADOW.sides);
+            expect(at.x + panel.width + OVERLAY_SHADOW.sides).toBeLessThanOrEqual(win.width);
+          }
+        }
+      }
+    }
+  });
+
+  test('the overflow plan is against the width less the glass padding and both end margins', () => {
+    expect(stripAllowed(1000)).toBe(1000 - 2 * GLASS_PAD - 2 * SHADOW_MARGIN.ends);
+    expect(stripAllowed(10)).toBe(0);
+    const v = readFileSync(join(import.meta.dir, 'Ribbon.svelte'), 'utf8');
+    expect(v).toContain('overflowPlan(model, stripAllowed(settings.width), measure)');
+    // The strip sits inside the margin: the constants reach the stylesheet, which places it.
+    expect(v).toContain('style:--rb-ends="{SHADOW_MARGIN.ends}px"');
+    expect(v).toContain('style:--rb-below="{SHADOW_MARGIN.below}px"');
+    const c = readFileSync(join(import.meta.dir, 'app.css'), 'utf8');
+    expect(c).toMatch(/\.rb-strip \{[^}]*left: var\(--rb-ends\); right: var\(--rb-ends\)/);
+    expect(c).toContain('.rb.edge-bottom .rb-strip { top: auto; bottom: var(--rb-below); }');
+  });
+});
+
+/** A fake cursor reader: each read takes the next answer (repeating the last), and counts. */
+function fakeCursor(answers: unknown[]): { read: () => Promise<unknown>; reads: () => number; set(...next: unknown[]): void } {
+  let list = answers;
+  let n = 0;
+  return {
+    read: () => {
+      n++;
+      const v = list.length > 1 ? list.shift() : list[0];
+      return v instanceof Error ? Promise.reject(v) : Promise.resolve(v);
+    },
+    reads: () => n,
+    set: (...next) => {
+      list = next;
+    },
+  };
+}
+const inAt = (x: number, y: number): unknown => ({ x: 500 + x, y: 40 + y, window: { x, y, inside: true }, screen: { id: 1, x: 0, y: 0, width: 1440, height: 900, scale: 2 } });
+const outAt = (): unknown => ({ x: 9, y: 9, window: { x: -400, y: 300, inside: false }, screen: { id: 1, x: 0, y: 0, width: 1440, height: 900, scale: 2 } });
+/** Let the reads' promises settle. */
+const settle = async (): Promise<void> => {
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+};
+/** One poll step: the clock moves one interval, and the read it started lands. */
+async function step(clock: ReturnType<typeof fakeClock>, n = 1): Promise<void> {
+  for (let i = 0; i < n; i++) {
+    clock.advance(CURSOR_POLL_MS);
+    await settle();
+  }
+}
+
+describe('ribbon-polish AC1: the cursor poll runs only while the Ribbon shows and the page is unfocused', () => {
+  const setup = (read: (() => Promise<unknown>) | null, st: { shown: boolean; focused: boolean }) => {
+    const clock = fakeClock();
+    const calls: string[] = [];
+    const poll = cursorPoll<string>({
+      timers: clock,
+      read,
+      shown: () => st.shown,
+      focused: () => st.focused,
+      hit: (x) => (x < 50 ? 'A' : x < 100 ? 'B' : null),
+      enter: (el) => calls.push(`enter ${el}`),
+      leave: (el) => calls.push(`leave ${el}`),
+      out: () => calls.push('out'),
+    });
+    return { clock, calls, poll };
+  };
+
+  test('shown and unfocused: it reads the cursor every CURSOR_POLL_MS (100)', async () => {
+    expect(CURSOR_POLL_MS).toBe(100);
+    const cur = fakeCursor([outAt()]);
+    const { clock, poll } = setup(cur.read, { shown: true, focused: false });
+    poll.check();
+    clock.advance(CURSOR_POLL_MS - 1);
+    expect(cur.reads()).toBe(0);
+    clock.advance(1);
+    expect(cur.reads()).toBe(1);
+    await settle();
+    await step(clock, 4);
+    expect(cur.reads()).toBe(5);
+    poll.check(); // a second check doesn't start a second poll
+    await step(clock);
+    expect(cur.reads()).toBe(6);
+    poll.stop();
+    await step(clock, 3);
+    expect(cur.reads()).toBe(6);
+    expect(clock.pending()).toBe(0);
+  });
+
+  test('hidden, focused, a missing reader, or a rejecting one: it never reads the cursor (again)', async () => {
+    for (const st of [{ shown: false, focused: false }, { shown: true, focused: true }, { shown: false, focused: true }]) {
+      const cur = fakeCursor([inAt(10, 10)]);
+      const { clock, poll, calls } = setup(cur.read, st);
+      poll.check();
+      await step(clock, 5);
+      expect(cur.reads()).toBe(0);
+      expect(calls).toEqual([]);
+      expect(clock.pending()).toBe(0);
+    }
+    const none = setup(null, { shown: true, focused: false });
+    none.poll.check();
+    await step(none.clock, 5);
+    expect(none.clock.pending()).toBe(0);
+    expect(none.calls).toEqual([]);
+    // A reader that rejects (or answers nonsense) is a failing reader: no poll after it, and no error.
+    for (const bad of [new Error('denied'), 'nope', { window: { inside: 'yes' } }]) {
+      const cur = fakeCursor([bad]);
+      const { clock, poll, calls } = setup(cur.read, { shown: true, focused: false });
+      poll.check();
+      await step(clock, 5);
+      expect(cur.reads()).toBe(1);
+      expect(calls).toEqual([]);
+      expect(clock.pending()).toBe(0);
+      poll.check();
+      await step(clock, 2);
+      expect(cur.reads()).toBe(1);
+    }
+    // A reader that throws at once fails the same way.
+    const throwing = setup(() => {
+      throw new Error('gone');
+    }, { shown: true, focused: false });
+    throwing.poll.check();
+    await step(throwing.clock, 3);
+    expect(throwing.clock.pending()).toBe(0);
+  });
+
+  test('it stops when the page gains focus or the Ribbon hides, and starts again when both hold once more', async () => {
+    const st = { shown: true, focused: false };
+    const cur = fakeCursor([inAt(10, 10)]);
+    const { clock, poll, calls } = setup(cur.read, st);
+    poll.check();
+    await step(clock, 2);
+    expect(cur.reads()).toBe(2);
+    expect(calls).toEqual(['enter A']);
+    st.focused = true; // the page gains focus: the next tick stops, and leaves what it entered
+    await step(clock, 3);
+    expect(cur.reads()).toBe(2);
+    expect(calls).toEqual(['enter A', 'leave A', 'out']);
+    expect(clock.pending()).toBe(0);
+    st.focused = false;
+    poll.check();
+    await step(clock);
+    expect(cur.reads()).toBe(3);
+    expect(calls.at(-1)).toBe('enter A');
+    st.shown = false; // the Ribbon hides: check stops it at once
+    poll.check();
+    expect(calls.slice(-2)).toEqual(['leave A', 'out']);
+    await step(clock, 3);
+    expect(cur.reads()).toBe(3);
+    st.shown = true;
+    poll.check();
+    await step(clock, 2);
+    expect(cur.reads()).toBe(5);
+    poll.stop();
+  });
+
+  test('a read that lands after the poll stopped drives nothing', async () => {
+    const st = { shown: true, focused: false };
+    let land: (v: unknown) => void = () => undefined;
+    let reads = 0;
+    const read = (): Promise<unknown> => {
+      reads++;
+      return new Promise((r) => {
+        land = r;
+      });
+    };
+    const { clock, poll, calls } = setup(read, st);
+    poll.check();
+    clock.advance(CURSOR_POLL_MS);
+    expect(reads).toBe(1);
+    clock.advance(CURSOR_POLL_MS); // still waiting on the first read: no second one
+    expect(reads).toBe(1);
+    st.focused = true;
+    poll.check();
+    land(inAt(10, 10));
+    await settle();
+    expect(calls).toEqual([]);
+  });
+
+  test("tinyjs.json's api.enable contains app.mousePosition; the reader narrows window.tiny", async () => {
+    const tiny: unknown = JSON.parse(readFileSync(join(import.meta.dir, '..', '..', 'andon', 'tinyjs.json'), 'utf8'));
+    const enable = typeof tiny === 'object' && tiny !== null && 'api' in tiny && typeof tiny.api === 'object' && tiny.api !== null && 'enable' in tiny.api && Array.isArray(tiny.api.enable) ? tiny.api.enable : [];
+    expect(enable).toContain('app.mousePosition');
+    expect(cursorReader('mac', undefined)).toBeNull();
+    expect(cursorReader('mac', { app: {} })).toBeNull();
+    expect(cursorReader('mac', { app: { mousePosition: 5 } })).toBeNull();
+    expect(cursorReader('browser', { app: { mousePosition: () => Promise.resolve(inAt(1, 2)) } })).toBeNull();
+    const app = {
+      seen: 0,
+      mousePosition(this: { seen: number }): Promise<unknown> {
+        this.seen++;
+        return Promise.resolve(inAt(1, 2));
+      },
+    };
+    const read = cursorReader('mac', { app });
+    expect(read).not.toBeNull();
+    expect(cursorAt(await read?.())).toEqual({ x: 1, y: 2 });
+    expect(app.seen).toBe(1);
+    const throwing = cursorReader('mac', {
+      app: {
+        mousePosition: () => {
+          throw new Error('not allowed');
+        },
+      },
+    });
+    await expect(throwing?.()).rejects.toThrow('not allowed');
+  });
+
+  test('cursorAt: inside at window.x/y; outside for inside false or window null; undefined for anything else', () => {
+    expect(cursorAt(inAt(3, 4))).toEqual({ x: 3, y: 4 });
+    expect(cursorAt(outAt())).toBeNull();
+    expect(cursorAt({ x: 1, y: 2, window: null })).toBeNull();
+    for (const bad of [null, 5, {}, { window: 3 }, { window: { x: 1, y: 2 } }, { window: { x: 'a', y: 2, inside: true } }, { window: { x: Number.NaN, y: 2, inside: true } }]) expect(cursorAt(bad)).toBeUndefined();
+  });
+});
+
+describe('ribbon-polish AC2: enter and leave follow the cursor', () => {
+  test('over A, then B, then outside: enter(A); leave(A), enter(B); leave(B), a window leave; repeats call nothing', async () => {
+    for (const gone of [outAt(), { x: 0, y: 0, window: null }]) {
+      const clock = fakeClock();
+      const calls: string[] = [];
+      const cur = fakeCursor([inAt(10, 10)]);
+      const poll = cursorPoll<string>({
+        timers: clock,
+        read: cur.read,
+        shown: () => true,
+        focused: () => false,
+        hit: (x) => (x < 50 ? 'A' : x < 100 ? 'B' : null),
+        enter: (el) => calls.push(`enter ${el}`),
+        leave: (el) => calls.push(`leave ${el}`),
+        out: () => calls.push('out'),
+      });
+      poll.check();
+      await step(clock, 3);
+      expect(calls).toEqual(['enter A']);
+      cur.set(inAt(20, 5)); // still over A
+      await step(clock, 2);
+      expect(calls).toEqual(['enter A']);
+      cur.set(inAt(60, 5));
+      await step(clock, 3);
+      expect(calls).toEqual(['enter A', 'leave A', 'enter B']);
+      cur.set(gone);
+      await step(clock, 3);
+      expect(calls).toEqual(['enter A', 'leave A', 'enter B', 'leave B', 'out']);
+      // Over glass with nothing hoverable, then back: leave only, then enter; no window leave inside.
+      cur.set(inAt(10, 10));
+      await step(clock);
+      cur.set(inAt(200, 10));
+      await step(clock, 2);
+      expect(calls.slice(5)).toEqual(['enter A', 'leave A']);
+      cur.set(gone);
+      await step(clock, 2);
+      expect(calls.slice(7)).toEqual(['out']);
+      poll.stop();
+    }
+  });
+
+  test('Ribbon.svelte wires the poll to the existing tooltip, drop-down, and menu handling, and toggles rb-hover', () => {
+    const v = readFileSync(join(import.meta.dir, 'Ribbon.svelte'), 'utf8');
+    expect(v).toContain('const poll = cursorPoll<HTMLElement>({');
+    expect(v).toContain('read: cursorReader(mode, host),');
+    expect(v).toContain('shown: () => sizes.asked().width > 0 && sizes.asked().height > 0,');
+    expect(v).toContain('focused: () => document.hasFocus(),');
+    expect(v).toContain('document.elementFromPoint(x, y)');
+    // enter: the same handling as onmouseover and the menu armer's point
+    expect(v).toMatch(/enter: \(el\) => \{[^}]*hover\(el, true\);[^}]*hoverIn\(el\);[^}]*arm\?\.point\(el\);/);
+    // leave: as onmouseout; out: as onmouseleave and the armer's leave
+    expect(v).toMatch(/leave: \(el\) => \{[^}]*hover\(el, false\);[^}]*hoverOut\(el, null\);/);
+    expect(v).toMatch(/out: \(\) => \{[^}]*onmouseleave\(\);[^}]*arm\?\.leave\(\);/);
+    expect(v).toContain("classList.toggle('rb-hover', on)");
+    // the handlers the real events use are the ones the poll drives
+    expect(v).toContain('const onmouseover = (e: MouseEvent): void => hoverIn(e.target);');
+    expect(v).toContain('const onmouseout = (e: MouseEvent): void => hoverOut(e.target, e.relatedTarget);');
+    // it starts and stops with focus and the size asked
+    expect(v).toContain("window.addEventListener('focus', recheck);");
+    expect(v).toContain("window.addEventListener('blur', recheck);");
+    expect(v).toContain('poll.stop();');
+  });
+
+  test("every :hover selector in the Ribbon's section of app.css has a matching .rb-hover selector", () => {
+    const c = readFileSync(join(import.meta.dir, 'app.css'), 'utf8');
+    const section = c.slice(c.indexOf('/* ── the Ribbon (brief andon-ribbon-page'));
+    expect(section.length).toBeGreaterThan(1000);
+    const rules = [...section.matchAll(/([^{}]+)\{[^{}]*\}/g)].map((m) => (m[1] ?? '').replace(/\/\*[\s\S]*?\*\//g, '').trim());
+    const selectors = new Set(rules.flatMap((r) => r.split(',').map((x) => x.trim())));
+    const hovers = [...selectors].filter((x) => x.includes(':hover'));
+    expect(hovers.length).toBeGreaterThanOrEqual(2);
+    for (const h of hovers) expect(selectors.has(h.replaceAll(':hover', '.rb-hover'))).toBe(true);
+  });
+});
+
+describe('ribbon-polish AC4: the pills line up', () => {
+  /** The Ribbon's section of app.css. */
+  const css = (): string => {
+    const all = readFileSync(join(import.meta.dir, 'app.css'), 'utf8');
+    return all.slice(all.indexOf('/* ── the Ribbon (brief andon-ribbon-page'));
+  };
+  const rulesFor = (c: string, pred: (selector: string) => boolean): string[] =>
+    [...c.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => (m[1] ?? '').replace(/\/\*[\s\S]*?\*\//g, '').split(',').some((x) => pred(x.trim()))).map((m) => m[2] ?? '');
+
+  test('the breathe animates the current segment\'s color, per tone, through color-mix, with no filter', () => {
+    const c = css();
+    const frames = /@keyframes rb-breathe \{([\s\S]*?)\}\s*\}/.exec(c)?.[1] ?? '';
+    expect(frames).toContain('background-color');
+    expect(frames).not.toContain('filter');
+    const users = rulesFor(c, () => true).filter((body) => body.includes('rb-breathe'));
+    expect(users.length).toBeGreaterThan(0);
+    for (const body of users) expect(body).not.toContain('filter');
+    for (const tone of ['spec', 'build', 'review', 'approve']) {
+      expect(c).toMatch(new RegExp(`\\.rb-pill\\.t-${tone} i\\.f-cur \\{[^}]*--rb-breathe-to: color-mix\\(in srgb, var\\(--rb-${tone}\\)`));
+    }
+    expect(c).not.toContain('brightness(');
+  });
+
+  test('pill rows and their slots are flex boxes centered vertically, with no vertical-align; the bracket is evenly padded', () => {
+    const c = css();
+    for (const sel of ['.rb-pill', '.rb-pills', '.rb-pills > .rb-slot']) {
+      const bodies = rulesFor(c, (x) => x === sel || x.endsWith(` ${sel}`));
+      expect(bodies.length).toBeGreaterThan(0);
+      for (const body of bodies) expect(body).not.toContain('vertical-align');
+    }
+    for (const sel of ['.rb-pills', '.rb-pills > .rb-slot']) {
+      const body = rulesFor(c, (x) => x === sel).join(';');
+      expect(body).toMatch(/display: (inline-)?flex/);
+      expect(body).toContain('align-items: center');
+    }
+    const epic = rulesFor(c, (x) => x === '.rb-epic').join(';');
+    const pad = /padding: ([\d.]+)px ([\d.]+)px(?: ([\d.]+)px)?(?: ([\d.]+)px)?;/.exec(epic);
+    expect(pad).not.toBeNull();
+    const top = pad?.[1];
+    const bottom = pad?.[3] ?? pad?.[1];
+    expect(top).toBe(bottom);
   });
 });
 

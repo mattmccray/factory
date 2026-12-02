@@ -18,6 +18,12 @@
   // - Clicks: a pill `openJob`, a needs-you chip `openThread`, a project's name `openProject`, a
   //   double-click on empty glass `showAndon`; right-click arms the board's job or epic menu, or
   //   disarms (the Ribbon menu). In a browser it renders with the defaults, and clicks do nothing.
+  // - Hover while Andon is inactive (brief ribbon-polish): macOS sends an inactive app's web views no
+  //   mouse-moved events, so while the Ribbon shows and the page doesn't have focus, the cursor poll
+  //   (ribbon.ts `cursorPoll`) reads the cursor every CURSOR_POLL_MS, finds the element under it, and
+  //   drives the same tooltip, drop-down, and right-click handling as the real events, with an
+  //   `rb-hover` class standing in for `:hover`. Once the page has focus, real mouse events take over.
+  // - The window keeps room for the capsules' shadow (SHADOW_MARGIN): the strip sits inside it.
   import { flushSync, onMount, tick } from 'svelte';
   import type { TransitionConfig } from 'svelte/transition';
   import type { Fetcher } from './api';
@@ -29,13 +35,15 @@
   import type { UiState } from './state';
   import {
     BATCH_MS,
-    GLASS_PAD,
     MOTION_MS,
     NO_SIZE,
     RIBBON_EVENT,
+    SHADOW_MARGIN,
     STRIP_HEIGHT,
     batcher,
     chipPills,
+    cursorPoll,
+    cursorReader,
     formKey,
     forms,
     layout,
@@ -48,6 +56,7 @@
     shortMachine,
     shortName,
     sizer,
+    stripAllowed,
     stripWidth,
     windowSize,
   } from './ribbon';
@@ -107,7 +116,7 @@
 
   function relayout(): void {
     const measure = measureForms();
-    const plan = overflowPlan(model, Math.max(0, settings.width - 2 * GLASS_PAD), measure);
+    const plan = overflowPlan(model, stripAllowed(settings.width), measure);
     const next = layout(model, plan);
     content = stripWidth(next, measure);
     const ms = motionMs(MOTION_MS);
@@ -200,19 +209,23 @@
   }
   const closestIn = (t: EventTarget | null, sel: string): HTMLElement | null => (t instanceof Element ? t.closest<HTMLElement>(sel) : null);
 
-  function onmouseover(e: MouseEvent): void {
-    const d = closestIn(e.target, '[data-drop]');
+  /** The pointer moved onto `target` (a mouseover, or the cursor poll's enter). */
+  function hoverIn(target: EventTarget | null): void {
+    const d = closestIn(target, '[data-drop]');
     if (d !== null) {
       if (!pinned) openDrop(d);
       return;
     }
-    const t = closestIn(e.target, '[data-tip]');
+    const t = closestIn(target, '[data-tip]');
     if (t !== null) showTip(t);
   }
-  function onmouseout(e: MouseEvent): void {
-    const t = closestIn(e.target, '[data-tip]');
-    if (t !== null && !(e.relatedTarget instanceof Node && t.contains(e.relatedTarget))) hideTip();
+  /** The pointer moved off `target` onto `next` (a mouseout, or the cursor poll's leave, `next` unknown). */
+  function hoverOut(target: EventTarget | null, next: EventTarget | null): void {
+    const t = closestIn(target, '[data-tip]');
+    if (t !== null && !(next instanceof Node && t.contains(next))) hideTip();
   }
+  const onmouseover = (e: MouseEvent): void => hoverIn(e.target);
+  const onmouseout = (e: MouseEvent): void => hoverOut(e.target, e.relatedTarget);
   function onmouseleave(): void {
     hideTip();
     if (!pinned) closeDrop();
@@ -220,6 +233,45 @@
   function ondblclick(e: MouseEvent): void {
     if (closestIn(e.target, 'button, .rb-drop') === null) mac?.showAndon();
   }
+
+  // ---- hover while Andon is inactive: the cursor poll ----
+  // The right-click menus: armed for the pill, needs-you chip, or bracket under the pointer (widget.ts `menuArmer`).
+  const arm = mac === null ? null : menuArmer((m) => mac.menu(m));
+  /** What `:hover` styles: a tooltip's or drop-down's anchor, a project's name, a drop-down row. */
+  const HOVERS = '[data-tip], [data-drop], .rb-name, .rb-row';
+  /** The `rb-hover` class on `el` and every hoverable ancestor, as `:hover` would match them. */
+  function hover(el: HTMLElement, on: boolean): void {
+    for (let n: HTMLElement | null = el; n !== null && n !== root; n = n.parentElement?.closest<HTMLElement>(HOVERS) ?? null) n.classList.toggle('rb-hover', on);
+  }
+  const poll = cursorPoll<HTMLElement>({
+    timers,
+    read: cursorReader(mode, host),
+    shown: () => sizes.asked().width > 0 && sizes.asked().height > 0,
+    focused: () => document.hasFocus(),
+    hit: (x, y) => {
+      const at = document.elementFromPoint(x, y);
+      return at !== null && root?.contains(at) === true ? at.closest<HTMLElement>(HOVERS) : null;
+    },
+    enter: (el) => {
+      hover(el, true);
+      hoverIn(el);
+      arm?.point(el);
+    },
+    leave: (el) => {
+      hover(el, false);
+      hoverOut(el, null);
+      arm?.point(null);
+    },
+    out: () => {
+      onmouseleave();
+      arm?.leave();
+    },
+  });
+  // The Ribbon shows or hides with the size asked: the poll starts or stops to match.
+  $effect(() => {
+    void size;
+    poll.check();
+  });
 
   onMount(() => {
     const live = startLive({
@@ -256,8 +308,11 @@
     };
     document.addEventListener('mousedown', onpress, true);
     window.addEventListener('blur', onblur);
-    // The right-click menus: armed for the pill, needs-you chip, or bracket under the pointer (widget.ts `menuArmer`).
-    const arm = mac === null ? null : menuArmer((m) => mac.menu(m));
+    // The page gains or loses focus: the cursor poll stops (real mouse events take over) or starts.
+    const recheck = (): void => poll.check();
+    window.addEventListener('focus', recheck);
+    window.addEventListener('blur', recheck);
+    poll.check();
     const onpointerover = (e: PointerEvent): void => arm?.point(e.target);
     const onpointerout = (e: PointerEvent): void => {
       if (e.relatedTarget === null) arm?.leave();
@@ -276,6 +331,9 @@
       }
       document.removeEventListener('mousedown', onpress, true);
       window.removeEventListener('blur', onblur);
+      window.removeEventListener('focus', recheck);
+      window.removeEventListener('blur', recheck);
+      poll.stop();
       window.removeEventListener('resize', onresize);
       offRibbon?.();
       live.stop();
@@ -371,6 +429,8 @@
   style:width="{size.width}px"
   style:height="{size.height}px"
   style:left={boxLeft}
+  style:--rb-ends="{SHADOW_MARGIN.ends}px"
+  style:--rb-below="{SHADOW_MARGIN.below}px"
   style:top={settings.edge === 'top' || mac !== null ? '0px' : null}
   style:bottom={settings.edge === 'bottom' && mac === null ? '0px' : null}
   bind:this={root}
