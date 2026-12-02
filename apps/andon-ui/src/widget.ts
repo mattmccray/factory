@@ -9,9 +9,14 @@
 // green, then leaves. An epic's member jobs sit in one bracket on their project's row. Each pill has
 // a tooltip, and a footer reads "<n> needs you" (the tray badge's count) with the live and merged
 // counts. Everything here is pure and DOM-free; MiniView.svelte renders it and animates it.
+// The window's width is Matt's (dragged by hand, 240–640), and the view picks its level of detail
+// from it (104, `miniLevel`): compact (240–299: pills only, labels shortened), standard (300–459:
+// the view above, unchanged), or detailed (460–640: a line per job with its pill, title, and short
+// status, an epic's members indented under its name: `detailedItems`). The height is the content's.
 // The mini view talks to the Mac app through five methods only: `openJob` (a pill's project id and
 // job id: back to the full app on that job), `showAndon` (no params: back to the full app), and
-// `fitWidget` (the glass's height, so the window fits it and its place is remembered), each answered
+// `fitWidget` (the page's own width, clamped to 240–640, and its content's natural height, so the
+// window fits them and its place and width are remembered), each answered
 // only for the mini window; and the board's own `jobMenu` and `epicMenu` (a pill's or an epic
 // bracket's right-click menu, armed for what is under the pointer; `jobMenu(null)` disarms). Its
 // glass drags the window (`win.startDrag`) once the mouse moves past a small slop, so a click stays a
@@ -48,12 +53,16 @@ export interface Pill {
   tone: PillTone;
   fills: Fill[]; // one per SEGMENTS entry
   tip: string; // two lines: who (project, job id, epic), then where (stage and round, or why it needs you)
+  title: string; // the job's title (the detailed level's line)
+  status: string; // the short status: stage and round, "just merged", or why it needs you
+  urgent: boolean; // a needs-human job: its status shows red
 }
 
 /** An epic's bracket on its project's row: its member jobs' pills. */
 export interface EpicGroup {
   key: string; // `<pid>/<slug>`
   slug: string;
+  name: string; // its title, else its slug
   tip: string;
   pills: Pill[];
 }
@@ -157,6 +166,10 @@ export function pillTip(b: BoardJob, merged: boolean): string {
   return `${projectLabel(b.project)} · ${b.job.id}${epic}\n${stageText(b.job, merged)}`;
 }
 
+/** A job's short status, for its detailed line: why it needs you for a needs-human job, else where
+ *  it is (`stageText`: its stage and round, or "just merged"). */
+export const shortStatus = (j: Job, merged: boolean): string => (!merged && j.stage === 'needs-human' ? whyText(j) : stageText(j, merged));
+
 export const pillOf = (b: BoardJob, merged = false): Pill => ({
   key: b.key,
   project: b.project.id,
@@ -164,6 +177,9 @@ export const pillOf = (b: BoardJob, merged = false): Pill => ({
   tone: pillTone(b.job, merged),
   fills: pillFills(b.job, merged),
   tip: pillTip(b, merged),
+  title: b.job.title,
+  status: shortStatus(b.job, merged),
+  urgent: !merged && b.job.stage === 'needs-human',
 });
 
 /** Pill order on a row (the mock-up's): needs you first, then approve, review, build, spec; a just-merged pill keeps approve's place. */
@@ -227,7 +243,7 @@ export function widgetView(s: UiState, watch: MergeWatch): WidgetView {
     const epics = slugs.map((slug): EpicGroup => {
       const members = pills.filter((x) => x.epic === slug).map((x) => x.pill).sort(byRank);
       const title = mine.find((b) => b.job.epic === slug)?.epic?.title ?? slug;
-      return { key: `${p.id}/${slug}`, slug, pills: members, tip: `${label} · epic ${title}\n${members.length} member job${members.length === 1 ? '' : 's'} live` };
+      return { key: `${p.id}/${slug}`, slug, name: title, pills: members, tip: `${label} · epic ${title}\n${members.length} member job${members.length === 1 ? '' : 's'} live` };
     });
     rows.push({ key: p.id, label, items: [...loose.map((pill): RowItem => ({ kind: 'pill', pill })), ...epics.map((epic): RowItem => ({ kind: 'epic', epic }))] });
   }
@@ -275,10 +291,61 @@ export function glassRelease(p: Press, detail: number): 'expand' | 'fit' | 'none
 /** A pill's click opens its job only for a plain primary click: a control-click opens its menu instead. */
 export const pillOpens = (e: { button: number; ctrlKey: boolean }): boolean => e.button === 0 && !e.ctrlKey;
 
-/** The height the window fits to: the glass's, whole points, within the Mac app's bounds. */
+/** The height the window fits to: the content's natural height, whole points, within the Mac app's
+ *  bounds (the Mac app caps it further by its display). */
 export const FIT_MIN = 48;
 export const FIT_MAX = 720;
 export const fitHeight = (px: number): number => Math.min(FIT_MAX, Math.max(FIT_MIN, Math.ceil(Number.isFinite(px) ? px : FIT_MIN)));
+
+/** The width the window fits to: the page's own, whole points, within the Mac app's bounds (a drag
+ *  past them settles back); 332, the first width, when it can't be read. */
+export const FIT_MIN_WIDTH = 240;
+export const FIT_MAX_WIDTH = 640;
+export const FIT_WIDTH = 332;
+export const fitWidth = (px: number): number => Math.min(FIT_MAX_WIDTH, Math.max(FIT_MIN_WIDTH, Math.round(Number.isFinite(px) ? px : FIT_WIDTH)));
+
+/** The empty glass's height: the small "Nothing running" panel (`.dw.empty`). */
+export const EMPTY_HEIGHT = 64;
+
+/** The content's natural height, never one already clipped by the window (so the fit can't feed
+ *  back on itself): the rows' full scroll height plus the glass's own room around them (its
+ *  padding, which holds the footer, and the rows' margins); the small panel when empty. */
+export function naturalHeight(m: { empty: boolean; rows: number; around: number }): number {
+  const h = m.rows + m.around;
+  return Math.max(m.empty ? EMPTY_HEIGHT : 0, Number.isFinite(h) ? h : 0);
+}
+
+// ---- the level of detail, by width (104) ----
+
+/** How much the mini view shows: pills only, today's view, or a line per job. */
+export type MiniLevel = 'compact' | 'standard' | 'detailed';
+/** The narrowest standard and detailed widths. */
+export const STANDARD_FROM = 300;
+export const DETAILED_FROM = 460;
+
+/** The level for a width: 240–299 compact, 300–459 standard, 460–640 detailed. */
+export const miniLevel = (width: number): MiniLevel => (width < STANDARD_FROM ? 'compact' : width < DETAILED_FROM ? 'standard' : 'detailed');
+
+/** A job's line at the detailed level: its pill, its title, and its short status (red when urgent),
+ *  indented under its epic's name when it is a member. */
+export interface DetailLine {
+  key: string; // the pill's key
+  pill: Pill;
+  title: string;
+  status: string;
+  urgent: boolean;
+  indent: boolean;
+}
+
+/** A row's detailed items, in the row's order: a line per loose job, and for each epic, its name
+ *  with its members' lines under it. */
+export type DetailItem = { kind: 'job'; line: DetailLine } | { kind: 'epic'; key: string; slug: string; name: string; tip: string; lines: DetailLine[] };
+
+const lineOf = (pill: Pill, indent: boolean): DetailLine => ({ key: pill.key, pill, title: pill.title, status: pill.status, urgent: pill.urgent, indent });
+
+/** The detailed level's view of a row: one line per job, an epic's members under its name, indented. */
+export const detailedItems = (row: WidgetRow): DetailItem[] =>
+  row.items.map((item): DetailItem => (item.kind === 'pill' ? { kind: 'job', line: lineOf(item.pill, false) } : { kind: 'epic', key: item.epic.key, slug: item.epic.slug, name: item.epic.name, tip: item.epic.tip, lines: item.epic.pills.map((p) => lineOf(p, true)) }));
 
 // ---- the tooltip ----
 // The window is the glass's size, so a pill's tooltip is drawn inside the glass: centered over the
@@ -367,7 +434,8 @@ export function miniMenuArmer(ask: (m: MiniMenu) => void): MiniMenuArmer {
 export interface WidgetApi {
   openJob(project: string, job: string): void;
   showAndon(): void;
-  fit(height: number): void;
+  /** The page's width and its content's natural height (both whole, within the bounds). */
+  fit(width: number, height: number): void;
   /** Arms the window's right-click menu: a job's, an epic's, or (null) none. */
   menu(m: MiniMenu): void;
   /** Starts the native window drag (the mouse button is down). */
@@ -376,7 +444,7 @@ export interface WidgetApi {
 
 /**
  * How the mini page talks to the Mac app: Tiny's backend call, only ever with the fixed method names
- * (a pill's `{ project, job }`, nothing, or `{ height }`; and the board's job and epic menus, with
+ * (a pill's `{ project, job }`, nothing, or `{ width, height }`; and the board's job and epic menus, with
  * `{ project, job }`, `{ project, epic }`, or null to disarm), and Tiny's own window drag. Found by
  * narrowing the page's `window.tiny` (passed in as `unknown`). Null in a browser, or when it isn't there.
  */
@@ -400,7 +468,7 @@ export function widgetCaller(mode: ShellMode, host: unknown): WidgetApi | null {
   return {
     openJob: (project, job) => send(() => Reflect.apply(call, api, [OPEN_JOB_METHOD, { project, job }])),
     showAndon: () => send(() => Reflect.apply(call, api, [SHOW_ANDON_METHOD, null])),
-    fit: (height) => send(() => Reflect.apply(call, api, [FIT_WIDGET_METHOD, { height }])),
+    fit: (width, height) => send(() => Reflect.apply(call, api, [FIT_WIDGET_METHOD, { width, height }])),
     menu: (m) => send(() => Reflect.apply(call, api, m === null ? [JOB_MENU_METHOD, null] : m.kind === 'job' ? [JOB_MENU_METHOD, { project: m.project, job: m.job }] : [EPIC_MENU_METHOD, { project: m.project, epic: m.epic }])),
     drag: async () => {
       if (win === null || typeof startDrag !== 'function') return;
