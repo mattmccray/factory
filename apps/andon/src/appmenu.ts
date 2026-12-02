@@ -6,10 +6,11 @@
 // main window and asks the board to open its What's New sheet, and the project on GitHub).
 // File also leads with New Exploration… (⌘N), which shows the main window and asks its page to
 // open the New exploration sheet (the `startwork` event, a request only: the page checks it).
-// Window also ends with Desk Widget, a checkmark item that turns the desk widget (092) on and off.
+// Window also ends with Mini Mode (⇧⌘M), a checkmark item that shrinks the main window to the mini
+// view and back.
 // The menu spec, its ids, the label for a status bar state, what a click does, how the stored status
-// bar choice reads, the Settings and About windows' ids, titles, sizes, pages, and chrome, and the desk
-// widget window's options, its window behavior, and where it opens all live here, runtime-neutral;
+// bar choice reads, the Settings and About windows' ids, titles, sizes, pages, and chrome, and the mini
+// window's options, its window behavior, and where it opens all live here, runtime-neutral;
 // backend.ts sets the menu, opens the windows, and carries out the actions.
 import { serviceUrl } from './autostart';
 
@@ -34,12 +35,10 @@ export const SETTLED_EVENT = 'settled';
 export const BACKLOG_EVENT = 'backlog';
 export const SIDEBAR_EVENT = 'sidebar';
 export const INSPECTOR_EVENT = 'inspector';
-/** The store key holding the desk widget choice (092): `true` when on. */
-export const DESK_WIDGET_KEY = 'deskWidget';
-/** The event the Mac app pushes to every window with the desk widget choice (`{ on }`), so the
- *  Settings window's checkbox follows a change made in a menu. */
-export const DESK_WIDGET_EVENT = 'deskwidget';
-/** The event the Mac app pushes to the main window's page when a desk widget pill is clicked
+/** The store key holding whether Andon is in mini mode: `true` when it is. A window state, not a
+ *  setting: the Settings window neither reads nor changes it. */
+export const MINI_MODE_KEY = 'miniMode';
+/** The event the Mac app pushes to the main window's page when a mini view pill is clicked
  *  (`{ project, id }`): a request the page checks, then it selects that job. */
 export const OPEN_JOB_EVENT = 'openjob';
 /** The event the Mac app pushes to ask the main window's page to start work: File → New
@@ -72,9 +71,11 @@ export const MERGED_ID = 'merged';
 export const MINIMIZE_ID = 'minimize';
 export const ZOOM_ID = 'zoom';
 export const SHOW_MAIN_ID = 'andon';
-export const DESK_WIDGET_ID = 'deskwidget';
-/** The Desk Widget item's label: one label in the Window menu and the tray menu; a checkmark shows its state. */
-export const DESK_WIDGET_LABEL = 'Desk Widget';
+export const MINI_MODE_ID = 'minimode';
+/** The Mini Mode item's label: one label in the Window menu and the tray menu; a checkmark shows its state. */
+export const MINI_MODE_LABEL = 'Mini Mode';
+/** The Window menu's Mini Mode key: ⇧⌘M (Tiny's spelling: an uppercase letter carries its own shift). */
+export const MINI_MODE_KEY_EQUIVALENT = 'M';
 export const WHATS_NEW_ID = 'whatsnew';
 export const GITHUB_ID = 'github';
 
@@ -114,8 +115,8 @@ export const DEFAULT_VIEW: Readonly<ViewState> = { needsMe: false, sidebarShown:
 export interface MenuState {
   statusBarHidden: boolean;
   mergedHidden: boolean;
-  /** The desk widget is on (092): the Window menu's Desk Widget item is checked. */
-  deskWidget: boolean;
+  /** Andon is in mini mode: the Window menu's Mini Mode item is checked. */
+  miniMode: boolean;
   view: ViewState;
 }
 
@@ -163,12 +164,12 @@ export function fileMenu(): MenuItem[] {
   ];
 }
 
-/** The Desk Widget checkmark item (092), as the Window menu and the tray menu both show it. */
-export const deskWidgetItem = (on: boolean): MenuItem => ({ id: DESK_WIDGET_ID, label: DESK_WIDGET_LABEL, checked: on });
+/** The Window menu's Mini Mode checkmark item (⇧⌘M), checked while Andon is in mini mode. */
+export const miniModeItem = (on: boolean): MenuItem => ({ id: MINI_MODE_ID, label: MINI_MODE_LABEL, key: MINI_MODE_KEY_EQUIVALENT, checked: on });
 
-/** The Window menu, in order: Minimize, Zoom, Andon, then Desk Widget (checked while it is on). */
-export function windowMenu(deskWidget: boolean): MenuItem[] {
-  return [{ id: MINIMIZE_ID, label: 'Minimize', key: 'm' }, { id: ZOOM_ID, label: 'Zoom' }, { separator: true }, { id: SHOW_MAIN_ID, label: 'Andon', key: '0' }, { separator: true }, deskWidgetItem(deskWidget)];
+/** The Window menu, in order: Minimize, Zoom, Andon, then Mini Mode (checked while in mini mode). */
+export function windowMenu(miniMode: boolean): MenuItem[] {
+  return [{ id: MINIMIZE_ID, label: 'Minimize', key: 'm' }, { id: ZOOM_ID, label: 'Zoom' }, { separator: true }, { id: SHOW_MAIN_ID, label: 'Andon', key: '0' }, { separator: true }, miniModeItem(miniMode)];
 }
 
 /** The whole menu bar, in bar order, for a state. */
@@ -180,7 +181,7 @@ export function appMenu(s: MenuState): Menu[] {
     { title: 'View', items: viewMenu(s) },
     {
       title: 'Window',
-      items: windowMenu(s.deskWidget),
+      items: windowMenu(s.miniMode),
     },
     { title: 'Help', role: 'help', items: [{ id: WHATS_NEW_ID, label: "What's New" }, { id: GITHUB_ID, label: 'Factory on GitHub' }] },
   ];
@@ -193,7 +194,7 @@ export type MenuAction =
   | { kind: 'close-window' } // close the focused Settings or About window, or hide the focused main window
   | { kind: 'toggle-status-bar' }
   | { kind: 'toggle-merged' }
-  | { kind: 'toggle-desk-widget' }
+  | { kind: 'toggle-mini' } // enter mini mode, or leave it (back to the full app)
   | { kind: 'page'; event: PageEvent; show: boolean } // push `event` to the page; `show`: show the main window first
   | { kind: 'minimize' }
   | { kind: 'zoom' }
@@ -227,8 +228,8 @@ export function menuAction(id: string): MenuAction | null {
       return { kind: 'page', event: SIDEBAR_EVENT, show: false };
     case INSPECTOR_ID:
       return { kind: 'page', event: INSPECTOR_EVENT, show: false };
-    case DESK_WIDGET_ID:
-      return { kind: 'toggle-desk-widget' };
+    case MINI_MODE_ID:
+      return { kind: 'toggle-mini' };
     case MINIMIZE_ID:
       return { kind: 'minimize' };
     case ZOOM_ID:
@@ -247,11 +248,8 @@ export function menuAction(id: string): MenuAction | null {
 /** The stored status bar choice: exactly `true` is hidden; missing or anything else is shown. */
 export const storedHidden = (value: unknown): boolean => value === true;
 
-/** The stored desk widget choice: exactly `true` is on; missing or anything else is off. */
+/** The stored mini mode: exactly `true` is on; missing or anything else is off. */
 export const storedOn = (value: unknown): boolean => value === true;
-
-/** The payload of the desk widget event. */
-export const deskWidgetPayload = (on: boolean): { on: boolean } => ({ on });
 
 /** The payload of the What's New event: nothing to carry, the page opens the whole sheet. */
 export const whatsNewPayload = (): Record<string, never> => ({});
@@ -451,34 +449,36 @@ export function placeOnMain(state: MainPlacementState, size: string): Point | nu
   return childPosition(frames.main, frames.screen, child);
 }
 
-// ---- the desk widget window (092) ----
-// A small, live view of the board on the desktop: the Andon UI's widget view in a window of its own.
-// It is transparent and frameless with no window controls, a non-activating panel (so it is kept out
-// of the Window menu's window list and ⌘` cycling), and, once open, at the `desktop` level (behind
-// normal windows) on every Space, never click-through. Its place is remembered per display; the first
-// time, it opens in the top-right corner of the main display.
+// ---- the mini window ----
+// Mini mode's compact view of the board: the Andon UI's mini view in a window of its own, shown in
+// place of the hidden main window. It is transparent and frameless with no window controls, a
+// non-activating panel (so it is kept out of the Window menu's window list and ⌘` cycling), and,
+// once open, at the `floating` level (above normal windows) on every Space, fullscreen apps
+// included, never click-through. Its place is remembered per display (the desk widget's places, so
+// they carry over); the first time, it opens in the top-right corner of the main window's display.
 
-/** The desk widget window's id: Tiny's api meta names it, and only calls from it are answered (widget.ts). */
-export const WIDGET_WINDOW_ID = 'widget';
-export const WIDGET_TITLE = 'Andon Desk Widget';
+/** The mini window's id: Tiny's api meta names it, and only calls from it are answered (widget.ts). */
+export const MINI_WINDOW_ID = 'mini';
+export const MINI_TITLE = 'Andon Mini';
 /** Fixed width; the page fits the height to its rows (`fitWidget`), between these bounds. */
 export const WIDGET_WIDTH = 332;
 export const WIDGET_MIN_HEIGHT = 48;
 export const WIDGET_MAX_HEIGHT = 720;
 /** The size it opens at, before its page reports its height: the nearly empty glass panel. */
 export const WIDGET_SIZE = `${WIDGET_WIDTH}x64`;
-/** The query that tells the page it is the desk widget view (in the Mac app). */
-export const WIDGET_QUERY = '?shell=mac&view=widget';
-/** The store key holding where the widget sits on each display. */
+/** The query that tells the page it is the mini view (in the Mac app). */
+export const MINI_QUERY = '?shell=mac&view=mini';
+/** The store key holding where the mini view sits on each display (the desk widget's key, kept so
+ *  the places it remembered carry over). */
 export const WIDGET_PLACES_KEY = 'deskWidgetPlaces';
-/** The first placement's gap from the main display's top-right corner (below the menu bar), in points. */
+/** The first placement's gap from its display's top-right corner (below the menu bar), in points. */
 export const WIDGET_MARGIN = 20;
 
-/** The widget page: the same index.html the service serves at `/`, in its widget view. */
-export const widgetUrl = (port: number): string => `${serviceUrl(port)}/${WIDGET_QUERY}`;
+/** The mini page: the same index.html the service serves at `/`, in its mini view. */
+export const miniUrl = (port: number): string => `${serviceUrl(port)}/${MINI_QUERY}`;
 
-/** The widget window's options: what `widgetWindow` returns. */
-export interface WidgetWindowOptions {
+/** The mini window's options: what `miniWindow` returns. */
+export interface MiniWindowOptions {
   page: string;
   title: string;
   size: string;
@@ -488,28 +488,28 @@ export interface WidgetWindowOptions {
   y?: number;
 }
 
-/** How the widget window opens: frameless and transparent with no window controls, so only the
+/** How the mini window opens: frameless and transparent with no window controls, so only the
  *  page's glass shows; a non-activating panel (open-time only in Tiny), which keeps it out of the
  *  Window menu's window list and ⌘` cycling; the first click reaches the page (a pill or the glass);
- *  not a child of the main window (it stays when the board hides). */
-export const widgetWindow = (port: number, at: Point | null = null): WidgetWindowOptions => {
-  const base: WidgetWindowOptions = {
-    page: widgetUrl(port),
-    title: WIDGET_TITLE,
+ *  not a child of the main window (it stays up while the board is hidden). */
+export const miniWindow = (port: number, at: Point | null = null): MiniWindowOptions => {
+  const base: MiniWindowOptions = {
+    page: miniUrl(port),
+    title: MINI_TITLE,
     size: WIDGET_SIZE,
     chrome: { frame: false, windowControls: [], transparent: true, vibrancy: false, panel: true, acceptsFirstMouse: true },
   };
   return at === null ? base : { ...base, x: at.x, y: at.y };
 };
 
-/** What the widget window is set to right after it opens: the `desktop` level (behind normal windows,
- *  never over a fullscreen app's window), on every Space, and never click-through. */
-export interface WidgetBehavior {
-  level: 'desktop';
+/** What the mini window is set to right after it opens: the `floating` level (above normal windows),
+ *  on every Space (fullscreen apps' too), and never click-through, so it always takes the mouse. */
+export interface MiniBehavior {
+  level: 'floating';
   allSpaces: true;
   clickThrough: false;
 }
-export const WIDGET_BEHAVIOR: Readonly<WidgetBehavior> = { level: 'desktop', allSpaces: true, clickThrough: false };
+export const MINI_BEHAVIOR: Readonly<MiniBehavior> = { level: 'floating', allSpaces: true, clickThrough: false };
 
 /** A display, as the placement reads it: its stable id, whether it is the main display, its frame,
  *  and its visible frame (minus the menu bar and the Dock), in Tiny's top-left screen coordinates. */
@@ -519,7 +519,7 @@ export interface WidgetScreen extends Rect {
   visible: Rect;
 }
 
-/** Where the widget was left: on each display (by its uid), its top-left relative to that display's
+/** Where the mini view was left: on each display (by its uid), its top-left relative to that display's
  *  frame, and the display it was on last. */
 export interface WidgetPlaces {
   last: string | null;
@@ -553,7 +553,7 @@ export function storedPlaces(v: unknown): WidgetPlaces {
   return { last: typeof last === 'string' && last !== '' ? last : null, spots: Object.fromEntries(kept.slice(-MAX_PLACES)) };
 }
 
-/** The places after the widget was seen at `local` (relative to its display's frame) on display `uid`. */
+/** The places after the mini view was seen at `local` (relative to its display's frame) on display `uid`. */
 export function rememberPlace(places: WidgetPlaces, uid: string, local: Point): WidgetPlaces {
   const p = finitePoint(local);
   if (uid === '' || p === null) return places;
@@ -573,15 +573,17 @@ function clampAxis(at: number, len: number, lo: number, span: number): number {
 const usable = (r: Rect): boolean => [r.x, r.y, r.width, r.height].every(Number.isFinite) && r.width > 0 && r.height > 0;
 
 /**
- * Where the widget opens: on the display it was left on last (when that display is connected), else
- * the main display. On that display, at its remembered spot when there is one, kept inside the
- * display's visible frame; else in the visible frame's top-right corner, `WIDGET_MARGIN` in from its
- * edges. Null when no display gives a usable frame: the window opens where Tiny puts it.
+ * Where the mini view opens: on the display it was left on last (when that display is connected),
+ * else `home` (the uid of the display the main window is on, when connected), else the main display.
+ * On that display, at its remembered spot when there is one, kept inside the display's visible frame;
+ * else in the visible frame's top-right corner, `WIDGET_MARGIN` in from its edges. Null when no
+ * display gives a usable frame: the window opens where Tiny puts it.
  */
-export function widgetPlacement(screens: readonly WidgetScreen[], places: WidgetPlaces, size: Size): Point | null {
+export function widgetPlacement(screens: readonly WidgetScreen[], places: WidgetPlaces, size: Size, home: string | null = null): Point | null {
   const ok = screens.filter((s) => usable(s) && usable(s.visible));
   const lastOn = places.last === null ? undefined : ok.find((s) => s.uid === places.last);
-  const screen = lastOn ?? ok.find((s) => s.primary) ?? ok[0];
+  const homeOn = home === null ? undefined : ok.find((s) => s.uid === home);
+  const screen = lastOn ?? homeOn ?? ok.find((s) => s.primary) ?? ok[0];
   if (screen === undefined) return null;
   const v = screen.visible;
   const spot = Object.hasOwn(places.spots, screen.uid) ? places.spots[screen.uid] : undefined;

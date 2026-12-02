@@ -706,7 +706,7 @@ kbd { display: inline-block; min-width: 18px; padding: 0 5px; text-align: center
 .bhits .bt { font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bhits .bp { grid-column: 2; font-size: 10.5px; color: var(--label3); }
 
-/* ── the desk widget (092; design A2, docs/design/desk-widget/chosen/desk-widget.html) ──
+/* ── the mini view (100), in the desk widget's look (092; design A2, docs/design/desk-widget/chosen/desk-widget.html) ──
    A glass panel in a transparent, frameless window the Mac app fits to it. Each job is a pill of four
    segments in Andon's stage palette (spec teal, build indigo, review purple, approve blue); needs-you
    red with a red glow; just merged green. Colors, enter, exit, and reflow animate (off under reduced motion). */
@@ -743,5 +743,11 @@ kbd { display: inline-block; min-width: 18px; padding: 0 5px; text-align: center
 .dw-foot { position: absolute; left: 14px; right: 14px; bottom: 11px; display: flex; justify-content: space-between; font-size: 10px; color: var(--label3); }
 .dw-foot b { color: var(--red-ink); font-weight: 600; }
 .dw-foot b.zero { color: inherit; font-weight: 400; }
+/* The expand button: in the top-right corner, shown while the pointer is over the glass (or it has focus). */
+.dw-expand { position: absolute; top: 8px; right: 8px; z-index: 3; display: flex; align-items: center; justify-content: center; width: 20px; height: 20px; margin: 0; padding: 0; border: 0; border-radius: 6px;
+  background: var(--ctl); color: var(--label2); opacity: 0; transition: opacity .2s; }
+.dw:hover .dw-expand, .dw-expand:focus-visible { opacity: 1; }
+.dw-expand:hover { color: var(--label); }
+.dw-expand svg { width: 12px; height: 12px; }
 .dw-tip { position: absolute; z-index: 2; max-width: 300px; padding: 6px 8px; border-radius: 7px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; line-height: 1.35;
   background: var(--raised); color: var(--label); box-shadow: var(--shadow-raised); pointer-events: none; }

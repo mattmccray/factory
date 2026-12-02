@@ -6,7 +6,7 @@ import { HOUR, NOW, before, job, projectRelease, releaseBody, tag } from './fixt
 import { kindOf } from './lanes';
 import type { Status } from './live';
 import { ALL, SELECTION_KEY, boardJobs, hotEpics, loadSelection, resolveSelection, saveSelection } from './projects';
-import { BACKLOG_EVENT, INSPECTOR_EVENT, LEGEND, MAC_INSET, MENU_EVENTS, MERGED_EVENT, NEEDS_ME_EVENT, PUSHED_EVENTS, SETTLED_EVENT, SIDEBAR_EVENT, STATUS_BAR_EVENT, VIEW_STATE_METHOD, WHATS_NEW_EVENT, footer, footerLine, footerRelease, frame, isActive, projectStatus, pushSubscriber, reviewFailed, settleHours, settleText, shellMode, sidebarModel, statusBarHidden, mergedHidden, menuEventAction, viewStateCaller, subtitle, subtitleText, title } from './sidebar';
+import { BACKLOG_EVENT, ENTER_MINI_METHOD, INSPECTOR_EVENT, LEGEND, MAC_INSET, MENU_EVENTS, MERGED_EVENT, NEEDS_ME_EVENT, PUSHED_EVENTS, SETTLED_EVENT, SIDEBAR_EVENT, STATUS_BAR_EVENT, VIEW_STATE_METHOD, WHATS_NEW_EVENT, enterMiniCaller, footer, footerLine, footerRelease, frame, isActive, projectStatus, pushSubscriber, reviewFailed, settleHours, settleText, shellMode, sidebarModel, statusBarHidden, mergedHidden, menuEventAction, viewStateCaller, subtitle, subtitleText, title } from './sidebar';
 import { applyEvent, emptyState } from './state';
 import type { UiState } from './state';
 import { AGENT_LAB, HUB, LOCAL_FACTORY, LOCAL_NOTES, MACHINE_PROJECTS, STUDIO_API, STUDIO_FACTORY, localAt, machineEntry, machineProject, machinesBody } from './fixtures';
@@ -541,7 +541,7 @@ describe("063: the Mac app's View menu events", () => {
     expect([MERGED_EVENT, NEEDS_ME_EVENT, SETTLED_EVENT, SIDEBAR_EVENT, INSPECTOR_EVENT]).toEqual(['merged', 'needsme', 'settled', 'sidebar', 'inspector']);
     // 067 AC7: Show Backlog…'s `backlog` event, right after Settled's
     expect(BACKLOG_EVENT).toBe('backlog');
-    expect(PUSHED_EVENTS).toEqual(['statusbar', 'whatsnew', 'merged', 'needsme', 'settled', 'backlog', 'sidebar', 'inspector', 'startwork', 'deskwidget', 'openjob']); // 075: startwork; 092: deskwidget, openjob
+    expect(PUSHED_EVENTS).toEqual(['statusbar', 'whatsnew', 'merged', 'needsme', 'settled', 'backlog', 'sidebar', 'inspector', 'startwork', 'openjob']); // 075: startwork; 092: openjob (100: deskwidget gone)
     expect(MENU_EVENTS).toEqual(['needsme', 'settled', 'backlog', 'sidebar', 'inspector']);
     expect(MENU_EVENTS.map(menuEventAction)).toEqual(['toggle-needs', 'open-settled', 'open-backlog', 'toggle-sidebar', 'toggle-inspector']);
     for (const e of ['statusbar', 'whatsnew', 'merged', 'NEEDSME', 'needs-me', '', 'settle', 'Backlog', 'backlogs']) expect({ e, a: menuEventAction(e) }).toEqual({ e, a: null });
@@ -756,5 +756,29 @@ describe("the footer's machine count and trouble (machines AC6)", () => {
     expect(shrink('.service .ftext .txt')).toBeGreaterThan(shrink('.service .ftext .trouble'));
     expect(rule('.service .ftext')).toMatch(/min-width:\s*0/);
     for (const want of [/white-space:\s*nowrap/, /overflow:\s*hidden/, /text-overflow:\s*ellipsis/]) expect(rule('.service .ftext .trouble')).toMatch(want);
+  });
+});
+
+describe('100 AC1: the title area\'s shrink button enters mini mode', () => {
+  test('the caller asks enterMini with no params, only in the Mac app; a refused or failing call is ignored', async () => {
+    expect(ENTER_MINI_METHOD).toBe('enterMini');
+    const calls: unknown[][] = [];
+    const enter = enterMiniCaller('mac', { api: { call: async (method: string, params: unknown) => void calls.push([method, params]) } });
+    enter?.();
+    expect(calls).toEqual([['enterMini', null]]);
+    expect(enterMiniCaller('browser', { api: { call: async () => true } })).toBeNull();
+    for (const h of [undefined, null, {}, { api: null }, { api: { call: 'x' } }]) expect(enterMiniCaller('mac', h)).toBeNull();
+    for (const call of [() => Promise.reject(new Error('denied')), () => {
+      throw new Error('gone');
+    }]) expect(() => enterMiniCaller('mac', { api: { call } })?.()).not.toThrow();
+    await new Promise((r) => setTimeout(r, 0));
+  });
+
+  test('the toolbar shows the button only when given a caller (the Mac app), and App passes the caller', () => {
+    const bar = readFileSync(join(import.meta.dir, 'Toolbar.svelte'), 'utf8');
+    expect(bar).toMatch(/\{#if onshrink !== null\}\s*<button class="tb icon shrink" type="button" aria-label="Mini Mode"[^>]*onclick=\{onshrink\}>/);
+    const app = readFileSync(join(import.meta.dir, 'App.svelte'), 'utf8');
+    expect(app).toContain("const enterMini = enterMiniCaller(mode, Reflect.get(window, 'tiny'));");
+    expect(app).toContain('onshrink={enterMini}');
   });
 });

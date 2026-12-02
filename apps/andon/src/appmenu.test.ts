@@ -56,30 +56,29 @@ import {
   mainFrames,
   parseSize,
   placeOnMain,
-  DESK_WIDGET_EVENT,
-  DESK_WIDGET_ID,
-  DESK_WIDGET_KEY,
-  DESK_WIDGET_LABEL,
   MAX_PLACES,
+  MINI_BEHAVIOR,
+  MINI_MODE_ID,
+  MINI_MODE_KEY,
+  MINI_MODE_LABEL,
+  MINI_WINDOW_ID,
   NO_PLACES,
   OPEN_JOB_EVENT,
-  WIDGET_BEHAVIOR,
   WIDGET_MARGIN,
+  WIDGET_PLACES_KEY,
   WIDGET_SIZE,
-  WIDGET_WINDOW_ID,
-  deskWidgetPayload,
+  miniUrl,
+  miniWindow,
   rememberPlace,
   storedOn,
   storedPlaces,
   widgetPlacement,
-  widgetUrl,
-  widgetWindow,
   windowMenu,
 } from './appmenu';
 import type { Menu, MenuItem, MenuState, StartWorkPush, ViewState, WidgetScreen } from './appmenu';
 
 /** A menu state: the defaults (everything shown, Needs Me off, no inspector), with `over` on top. */
-const ms = (over: Partial<Omit<MenuState, 'view'>> = {}, view: Partial<ViewState> = {}): MenuState => ({ statusBarHidden: false, mergedHidden: false, deskWidget: false, ...over, view: { ...DEFAULT_VIEW, ...view } });
+const ms = (over: Partial<Omit<MenuState, 'view'>> = {}, view: Partial<ViewState> = {}): MenuState => ({ statusBarHidden: false, mergedHidden: false, miniMode: false, ...over, view: { ...DEFAULT_VIEW, ...view } });
 
 /** The View menu's items, for its labels. */
 const viewItems = (needs: string, sidebar: string, inspector: string, bar: string, merged: string): MenuItem[] => [
@@ -113,7 +112,7 @@ const expected = (toggle: string): Menu[] => [
       { separator: true },
       { id: SHOW_MAIN_ID, label: 'Andon', key: '0' },
       { separator: true },
-      { id: DESK_WIDGET_ID, label: 'Desk Widget', checked: false }, // 092 AC1
+      { id: MINI_MODE_ID, label: 'Mini Mode', key: 'M', checked: false }, // 100 AC1
     ],
   },
   { title: 'Help', role: 'help', items: [{ id: WHATS_NEW_ID, label: "What's New" }, { id: GITHUB_ID, label: 'Factory on GitHub' }] },
@@ -135,7 +134,7 @@ describe('AC1: the menu spec', () => {
     const ids = items.map((i) => i.id);
     expect(ids.every((id) => typeof id === 'string' && id.length > 0)).toBe(true);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(ids).toHaveLength(16); // 067: Show Backlog…; 073: Close Window; 075: New Exploration…; 092: Desk Widget
+    expect(ids).toHaveLength(16); // 067: Show Backlog…; 073: Close Window; 075: New Exploration…; 100: Mini Mode (in Desk Widget's place)
   });
 });
 
@@ -505,60 +504,69 @@ describe('077: the main window\'s state, as frames for the placement', () => {
   });
 });
 
-describe('092 AC1: the Window menu\'s Desk Widget checkmark item', () => {
-  test('Window ends with Desk Widget, checked exactly while the desk widget is on', () => {
-    expect(DESK_WIDGET_ID).toBe('deskwidget');
-    expect(DESK_WIDGET_LABEL).toBe('Desk Widget');
+describe("100 AC1, AC7: the Window menu's Mini Mode checkmark item, in Desk Widget's place", () => {
+  test('Window ends with Mini Mode (⇧⌘M), checked exactly while in mini mode', () => {
+    expect(MINI_MODE_ID).toBe('minimode');
+    expect(MINI_MODE_LABEL).toBe('Mini Mode');
     for (const on of [false, true]) {
-      const win = appMenu(ms({ deskWidget: on })).find((m) => m.title === 'Window');
+      const win = appMenu(ms({ miniMode: on })).find((m) => m.title === 'Window');
       expect(win?.items).toEqual(windowMenu(on));
-      expect(win?.items?.at(-1)).toEqual({ id: DESK_WIDGET_ID, label: 'Desk Widget', checked: on });
+      expect(win?.items?.at(-1)).toEqual({ id: MINI_MODE_ID, label: 'Mini Mode', key: 'M', checked: on });
       expect(win?.items?.at(-2)).toEqual({ separator: true });
     }
   });
 
-  test('its click toggles the desk widget; nothing else in the bar changes with it', () => {
-    expect(menuAction(DESK_WIDGET_ID)).toEqual({ kind: 'toggle-desk-widget' });
+  test('no Desk Widget item anywhere in the bar', () => {
+    for (const on of [false, true]) {
+      const items = appMenu(ms({ miniMode: on })).flatMap((m) => m.items ?? []);
+      expect(items.some((i) => i.id === 'deskwidget' || i.label === 'Desk Widget')).toBe(false);
+    }
+    expect(menuAction('deskwidget')).toBeNull();
+  });
+
+  test('its click toggles mini mode; nothing else in the bar changes with it', () => {
+    expect(menuAction(MINI_MODE_ID)).toEqual({ kind: 'toggle-mini' });
     const off = appMenu(ms());
-    const on = appMenu(ms({ deskWidget: true }));
+    const on = appMenu(ms({ miniMode: true }));
     expect(on.filter((m) => m.title !== 'Window')).toEqual(off.filter((m) => m.title !== 'Window'));
   });
 
-  test('only a stored true means on; missing or malformed means off', () => {
-    expect(DESK_WIDGET_KEY).toBe('deskWidget');
+  test('only a stored true means mini mode; missing or malformed means the full app', () => {
+    expect(MINI_MODE_KEY).toBe('miniMode');
     expect(storedOn(true)).toBe(true);
     for (const v of [false, null, undefined, 'true', 1, 0, {}, [], { on: true }]) expect({ v, on: storedOn(v) }).toEqual({ v, on: false });
   });
 
-  test('the pushed events: deskwidget carrying { on }, and openjob for the main window', () => {
-    expect(DESK_WIDGET_EVENT).toBe('deskwidget');
+  test('the pushed event: openjob for the main window', () => {
     expect(OPEN_JOB_EVENT).toBe('openjob');
-    expect(deskWidgetPayload(true)).toEqual({ on: true });
-    expect(deskWidgetPayload(false)).toEqual({ on: false });
   });
 
-  test("Close Window never targets the desk widget", () => {
-    expect(closeWindowStep([WIDGET_WINDOW_ID])).toBeNull();
-    expect(closeWindowStep(['main', WIDGET_WINDOW_ID])).toEqual({ id: 'main', step: 'hide' });
+  test('Close Window never targets the mini window', () => {
+    expect(closeWindowStep([MINI_WINDOW_ID])).toBeNull();
+    expect(closeWindowStep(['main', MINI_WINDOW_ID])).toEqual({ id: 'main', step: 'hide' });
   });
 });
 
-describe('092 AC2: the desk widget window', () => {
-  test('its options: the widget page, transparent, frameless, no window controls, a panel, first click through', () => {
-    expect(WIDGET_WINDOW_ID).toBe('widget');
-    expect(widgetUrl(8766)).toBe('http://127.0.0.1:8766/?shell=mac&view=widget');
-    expect(widgetWindow(8766)).toEqual({
-      page: 'http://127.0.0.1:8766/?shell=mac&view=widget',
-      title: 'Andon Desk Widget',
+describe('100 AC1, AC5: the mini window', () => {
+  test('its options: the mini page, transparent, frameless, no window controls, a panel, first click through', () => {
+    expect(MINI_WINDOW_ID).toBe('mini');
+    expect(miniUrl(8766)).toBe('http://127.0.0.1:8766/?shell=mac&view=mini');
+    expect(miniWindow(8766)).toEqual({
+      page: 'http://127.0.0.1:8766/?shell=mac&view=mini',
+      title: 'Andon Mini',
       size: WIDGET_SIZE,
       chrome: { frame: false, windowControls: [], transparent: true, vibrancy: false, panel: true, acceptsFirstMouse: true },
     });
-    expect('parent' in widgetWindow(8766)).toBe(false); // it stays when the board hides
-    expect(widgetWindow(8766, { x: 10, y: 20 })).toEqual({ ...widgetWindow(8766), x: 10, y: 20 });
+    expect('parent' in miniWindow(8766)).toBe(false); // it stays up while the board is hidden
+    expect(miniWindow(8766, { x: 10, y: 20 })).toEqual({ ...miniWindow(8766), x: 10, y: 20 });
   });
 
-  test('its behavior once open: the desktop level, every Space, not click-through', () => {
-    expect(WIDGET_BEHAVIOR).toEqual({ level: 'desktop', allSpaces: true, clickThrough: false });
+  test('its behavior once open: the floating level, every Space, not click-through (never the desktop level)', () => {
+    expect(MINI_BEHAVIOR).toEqual({ level: 'floating', allSpaces: true, clickThrough: false });
+  });
+
+  test("the places store key is the desk widget's, so its places carry over", () => {
+    expect(WIDGET_PLACES_KEY).toBe('deskWidgetPlaces');
   });
 
   const SIZE = { width: 332, height: 64 };
@@ -602,6 +610,19 @@ describe('092 AC2: the desk widget window', () => {
     expect(off(5000, 5000)).toEqual({ x: 1728 - 332, y: 1117 - 64 });
     expect(off(-300, -40)).toEqual({ x: 0, y: 25 }); // never under the menu bar
     expect(off(10.6, 99.4)).toEqual({ x: 11, y: 99 });
+  });
+
+  test("no remembered place: the top-right corner of the main window's display (home), not the main display", () => {
+    expect(widgetPlacement([MAIN, SIDE], NO_PLACES, SIZE, 'SIDE-UUID')).toEqual({ x: 1728 + 2560 - 332 - 20, y: -200 + 20 });
+    // a spot remembered on home is used
+    expect(widgetPlacement([MAIN, SIDE], { last: null, spots: { 'SIDE-UUID': { x: 100, y: 300 } } }, SIZE, 'SIDE-UUID')).toEqual({ x: 1728 + 100, y: -200 + 300 });
+    // home not connected: the main display
+    expect(widgetPlacement([MAIN], NO_PLACES, SIZE, 'GONE-UUID')).toEqual({ x: 1728 - 332 - 20, y: 45 });
+  });
+
+  test('a remembered last display wins over home', () => {
+    const places = rememberPlace(NO_PLACES, 'MAIN-UUID', { x: 40, y: 60 });
+    expect(widgetPlacement([MAIN, SIDE], places, SIZE, 'SIDE-UUID')).toEqual({ x: 40, y: 60 });
   });
 
   test('no usable display: no position (the window opens where Tiny puts it)', () => {

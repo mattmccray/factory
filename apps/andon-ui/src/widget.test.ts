@@ -14,7 +14,6 @@ import {
   OPEN_JOB_METHOD,
   SHOW_ANDON_METHOD,
   currentSegment,
-  deskWidgetOn,
   fitHeight,
   footerText,
   openJobPush,
@@ -23,6 +22,10 @@ import {
   pillOf,
   pillTip,
   pillTone,
+  glassRelease,
+  miniMenuArmer,
+  miniMenuAt,
+  pillOpens,
   pressClick,
   pressMove,
   pressStart,
@@ -33,7 +36,7 @@ import {
   widgetCaller,
   widgetView,
 } from './widget';
-import type { MergeWatch, Pill, RowItem, WidgetView } from './widget';
+import type { MergeWatch, MiniMenu, Pill, RowItem, WidgetView } from './widget';
 
 /** The state after the fleet's setup events and then `events`, applied as live.ts applies them. */
 function stream(...events: Array<[string, unknown]>): UiState {
@@ -79,7 +82,7 @@ describe('092 AC4: one row per project with live work, on every machine', () => 
     const idle = stream(['board', boardEvent(LOCAL_NOTES.id, [streamJob('012-c', 'merged', { endedAt: before(60_000) })])]);
     expect(widgetView(idle, watchStart())).toEqual({ rows: [], footer: { needsYou: 0, live: 0, merged: 0 }, empty: true });
     expect(widgetView(emptyState(), watchStart()).empty).toBe(true);
-    const view = readFileSync(join(import.meta.dir, 'DeskWidget.svelte'), 'utf8');
+    const view = readFileSync(join(import.meta.dir, 'MiniView.svelte'), 'utf8');
     expect(view).toContain('class:empty={view.empty}');
     expect(view).toContain('Nothing running');
   });
@@ -200,7 +203,7 @@ describe('092 AC5: a pill per job', () => {
   });
 
   test('the page animates color, enter, exit, and reflow, and honors reduced motion', () => {
-    const view = readFileSync(join(import.meta.dir, 'DeskWidget.svelte'), 'utf8');
+    const view = readFileSync(join(import.meta.dir, 'MiniView.svelte'), 'utf8');
     expect(view).toContain('animate:flip={{ duration: motionMs(450) }}');
     expect(view).toContain('in:scale=');
     expect(view).toContain('out:scale=');
@@ -256,7 +259,7 @@ describe('092 AC7: the widget page asks the Mac app', () => {
     for (const h of [undefined, null, {}, { api: null }, { api: {} }, { api: { call: 'x' } }]) expect(widgetCaller('mac', h)).toBeNull();
   });
 
-  test('a pill calls openJob with its project and job id, the glass calls showAndon with nothing, the fit calls fitWidget with the height', () => {
+  test('100 AC2: a pill calls openJob with its project and job id, the glass\'s double-click and the expand button call showAndon with nothing, the fit calls fitWidget with the height', () => {
     expect([OPEN_JOB_METHOD, SHOW_ANDON_METHOD, FIT_WIDGET_METHOD]).toEqual(['openJob', 'showAndon', 'fitWidget']);
     const calls: unknown[][] = [];
     const api = widgetCaller('mac', { api: { call: async (method: string, params: unknown) => void calls.push([method, params]) } });
@@ -268,9 +271,14 @@ describe('092 AC7: the widget page asks the Mac app', () => {
       ['showAndon', null],
       ['fitWidget', { height: 158 }],
     ]);
-    const view = readFileSync(join(import.meta.dir, 'DeskWidget.svelte'), 'utf8');
-    expect(view).toContain('onclick={() => mac?.openJob(p.project, p.id)}');
-    expect(view).toContain('if (click) mac?.showAndon();');
+    const view = readFileSync(join(import.meta.dir, 'MiniView.svelte'), 'utf8');
+    expect(view).toContain('if (pillOpens(e)) mac?.openJob(p.project, p.id);');
+    expect(view).toContain("if (done === 'expand') mac?.showAndon();");
+    expect(view).toMatch(/<button type="button" class="dw-expand"[^>]*onclick=\{\(\) => mac\.showAndon\(\)\}>/);
+    // the expand button shows in a corner on hover (and on focus)
+    const css = readFileSync(join(import.meta.dir, 'app.css'), 'utf8');
+    expect(css).toContain('.dw:hover .dw-expand, .dw-expand:focus-visible { opacity: 1; }');
+    expect(css).toMatch(/\.dw-expand \{ position: absolute; top: 8px; right: 8px;/);
   });
 
   test('a refused or failing call is ignored', async () => {
@@ -281,6 +289,8 @@ describe('092 AC7: the widget page asks the Mac app', () => {
       expect(() => api?.openJob('a', 'b')).not.toThrow();
       expect(() => api?.showAndon()).not.toThrow();
       expect(() => api?.fit(100)).not.toThrow();
+      expect(() => api?.menu({ kind: 'job', project: 'a', job: 'b' })).not.toThrow();
+      expect(() => api?.menu(null)).not.toThrow();
     }
     await new Promise((r) => setTimeout(r, 0));
   });
@@ -303,6 +313,23 @@ describe('092 AC7: the widget page asks the Mac app', () => {
     expect(far.drag).toBe(true);
     expect(pressClick(far.press)).toBe(false);
     expect(pressMove(far.press, 300, 300).drag).toBe(false);
+  });
+
+  test('100 AC2: a single click on the glass stays in mini mode, a double-click expands, a drag reports its place', () => {
+    const click = pressStart(100, 100);
+    expect(glassRelease(click, 1)).toBe('none');
+    expect(glassRelease(click, 0)).toBe('none');
+    expect(glassRelease(click, 2)).toBe('expand');
+    expect(glassRelease(click, 3)).toBe('expand');
+    const dragged = pressMove(click, 100 + DRAG_SLOP, 100).press;
+    expect(glassRelease(dragged, 1)).toBe('fit');
+    expect(glassRelease(dragged, 2)).toBe('fit'); // a drag never expands
+    // a control-click on a pill opens its menu, not its job
+    expect(pillOpens({ button: 0, ctrlKey: false })).toBe(true);
+    for (const e of [{ button: 0, ctrlKey: true }, { button: 2, ctrlKey: false }, { button: 1, ctrlKey: false }]) expect({ e, opens: pillOpens(e) }).toEqual({ e, opens: false });
+    const view = readFileSync(join(import.meta.dir, 'MiniView.svelte'), 'utf8');
+    expect(view).toContain('const done = glassRelease(press, e.detail);');
+    expect(view).toContain('if (e.button !== 0 || e.ctrlKey || onPill(e.target)) return;');
   });
 
   test('the fit height is whole points within the Mac app\'s bounds', () => {
@@ -338,10 +365,83 @@ describe('092 AC7: the main window selects the job a pill asks for', () => {
     expect(app).toContain('if (ref !== null) openJob(jobKey(ref));');
   });
 
-  test('the desk widget event carries { on }', () => {
-    expect(deskWidgetOn({ on: true })).toBe(true);
-    expect(deskWidgetOn({ on: false })).toBe(false);
-    for (const d of [null, {}, { on: 'true' }, true]) expect(deskWidgetOn(d)).toBeNull();
+});
+
+/** A fake element: its own attributes, and the ancestors `closest` finds by attribute (itself first). */
+interface FakeEl {
+  attrs: Record<string, string>;
+  parent: FakeEl | null;
+  getAttribute(name: string): string | null;
+  closest(selector: string): FakeEl | null;
+}
+function el(attrs: Record<string, string>, parent: FakeEl | null = null): FakeEl {
+  const self: FakeEl = {
+    attrs,
+    parent,
+    getAttribute: (name) => (Object.hasOwn(attrs, name) ? (attrs[name] ?? null) : null),
+    closest: (selector) => {
+      const name = /^\[([\w-]+)\]$/.exec(selector)?.[1] ?? '';
+      for (let at: FakeEl | null = self; at !== null; at = at.parent) if (Object.hasOwn(at.attrs, name)) return at;
+      return null;
+    },
+  };
+  return self;
+}
+
+describe("100 AC3: a pill's or an epic bracket's right-click menu", () => {
+  const bracket = el({ 'data-epic-menu': 'mini-mode', 'data-epic-menu-project': LOCAL_FACTORY.id });
+  const loose = el({ 'data-job-menu': '100-a', 'data-job-menu-project': LOCAL_FACTORY.id });
+  const member = el({ 'data-job-menu': '100-b', 'data-job-menu-project': LOCAL_FACTORY.id }, bracket);
+  const segment = el({}, loose);
+
+  test('a pill is its job, a pill inside a bracket is still its own job, the bracket around it is the epic, the rest is nothing', () => {
+    expect(miniMenuAt(loose)).toEqual({ kind: 'job', project: LOCAL_FACTORY.id, job: '100-a' });
+    expect(miniMenuAt(segment)).toEqual({ kind: 'job', project: LOCAL_FACTORY.id, job: '100-a' });
+    expect(miniMenuAt(member)).toEqual({ kind: 'job', project: LOCAL_FACTORY.id, job: '100-b' });
+    expect(miniMenuAt(bracket)).toEqual({ kind: 'epic', project: LOCAL_FACTORY.id, epic: 'mini-mode' });
+    for (const t of [el({}), null, undefined, 'x', {}, el({ 'data-job-menu': '100-a' })]) expect({ t, m: miniMenuAt(t) }).toEqual({ t, m: null });
+  });
+
+  test('the armer asks once per change of what is under the pointer, again on an opening press, and disarms on leaving', () => {
+    const asks: MiniMenu[] = [];
+    const arm = miniMenuArmer((m) => asks.push(m));
+    arm.point(loose);
+    arm.point(segment); // the same pill: no new ask
+    arm.press(loose, { button: 2, ctrlKey: false }); // the opening press: ask again
+    arm.press(loose, { button: 0, ctrlKey: false }); // a plain click: no ask
+    arm.press(bracket, { button: 0, ctrlKey: true }); // a control-click opens it too
+    arm.point(el({}));
+    arm.leave(); // already disarmed: nothing
+    expect(asks).toEqual([
+      { kind: 'job', project: LOCAL_FACTORY.id, job: '100-a' },
+      { kind: 'job', project: LOCAL_FACTORY.id, job: '100-a' },
+      { kind: 'epic', project: LOCAL_FACTORY.id, epic: 'mini-mode' },
+      null,
+    ]);
+  });
+
+  test('the caller asks the board\'s jobMenu and epicMenu, and disarms with jobMenu(null); no other method', () => {
+    const calls: unknown[][] = [];
+    const api = widgetCaller('mac', { api: { call: async (method: string, params: unknown) => void calls.push([method, params]) } });
+    api?.menu({ kind: 'job', project: LOCAL_FACTORY.id, job: '100-a' });
+    api?.menu({ kind: 'epic', project: LOCAL_FACTORY.id, epic: 'mini-mode' });
+    api?.menu(null);
+    expect(calls).toEqual([
+      ['jobMenu', { project: LOCAL_FACTORY.id, job: '100-a' }],
+      ['epicMenu', { project: LOCAL_FACTORY.id, epic: 'mini-mode' }],
+      ['jobMenu', null],
+    ]);
+  });
+
+  test('the page marks pills and brackets, and offers no other action', () => {
+    const view = readFileSync(join(import.meta.dir, 'MiniView.svelte'), 'utf8');
+    expect(view).toContain('data-job-menu={p.id}');
+    expect(view).toContain('data-job-menu-project={p.project}');
+    expect(view).toContain('data-epic-menu={item.epic.slug} data-epic-menu-project={row.key}');
+    expect(view).toContain('miniMenuArmer((m) => mac.menu(m))');
+    for (const gone of ['handOff', 'startWork', 'approve', 'rework', 'abandon', 'Start Work', 'projectMenu']) expect({ gone, found: view.includes(gone) }).toEqual({ gone, found: false });
+    const calls = [...view.matchAll(/mac\??\.(\w+)\(/g)].map((m) => m[1]);
+    expect([...new Set(calls)].sort()).toEqual(['drag', 'fit', 'menu', 'openJob', 'showAndon']);
   });
 });
 

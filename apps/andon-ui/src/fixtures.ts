@@ -423,7 +423,7 @@ export const STUDIO_API = machineProject('b2b2b2b2b2b2', 'api', 'studio');
 export const AGENT_LAB = machineProject('c3c3c3c3c3c3', 'lab', 'agentbox');
 export const MACHINE_PROJECTS = [LOCAL_FACTORY, LOCAL_NOTES, STUDIO_FACTORY, STUDIO_API, AGENT_LAB];
 
-// ---- the desk widget (092) ----
+// ---- the mini view (100; the desk widget, 092) ----
 // Boards as the live stream sends them, on the three-machine fleet's hub and studio: `widgetEvents`
 // is the `projects` and `machines` events, then one `board` event per project; `widgetState` applies
 // them the way live.ts does (state.ts `applyEvent`).
@@ -440,7 +440,7 @@ export const boardEvent = (project: string, jobs: ReadonlyArray<Record<string, u
 /** A job.json value as the service sends it, at a stage and round. */
 export const streamJob = (id: string, stage: string, fields: Record<string, unknown> = {}): Record<string, unknown> => ({ id, title: id, branch: `factory/${id}`, stage, round: 0, note: '', ...fields });
 
-/** The widget's fleet: factory and notes on the hub, factory on studio. */
+/** The mini view's fleet: factory and notes on the hub, factory on studio. */
 export const WIDGET_PROJECTS = [LOCAL_FACTORY, LOCAL_NOTES, STUDIO_FACTORY];
 
 /** The events that set up the fleet: its projects and its two live machines. */

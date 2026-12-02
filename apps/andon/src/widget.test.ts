@@ -1,17 +1,17 @@
 import { describe, expect, test } from 'bun:test';
 import { WIDGET_MAX_HEIGHT, WIDGET_MIN_HEIGHT } from './appmenu';
-import { FIT_WIDGET_METHOD, OPEN_JOB_METHOD, SHOW_ANDON_METHOD, fitRequest, fromWidgetWindow, isProjectId, openJobPayload, openJobRequest } from './widget';
+import { ENTER_MINI_METHOD, FIT_WIDGET_METHOD, OPEN_JOB_METHOD, SHOW_ANDON_METHOD, fitRequest, fromMiniWindow, isProjectId, openJobPayload, openJobRequest } from './widget';
 
-describe('092 AC7: the desk widget methods answer only the widget window', () => {
+describe('100 AC2: the mini view methods answer only the mini window', () => {
   test('the method names', () => {
-    expect([OPEN_JOB_METHOD, SHOW_ANDON_METHOD, FIT_WIDGET_METHOD]).toEqual(['openJob', 'showAndon', 'fitWidget']);
+    expect([OPEN_JOB_METHOD, SHOW_ANDON_METHOD, FIT_WIDGET_METHOD, ENTER_MINI_METHOD]).toEqual(['openJob', 'showAndon', 'fitWidget', 'enterMini']);
   });
 
-  test("meta.window must be the widget window's id", () => {
-    expect(fromWidgetWindow({ window: 'widget' })).toBe(true);
-    expect(fromWidgetWindow({ window: 'widget', origin: 'http://127.0.0.1:8766' })).toBe(true);
-    for (const meta of [{ window: 'main' }, { window: 'settings' }, { window: 'Widget' }, { window: '' }, {}, null, undefined, 'widget', { window: ['widget'] }]) {
-      expect({ meta, ok: fromWidgetWindow(meta) }).toEqual({ meta, ok: false });
+  test("meta.window must be the mini window's id", () => {
+    expect(fromMiniWindow({ window: 'mini' })).toBe(true);
+    expect(fromMiniWindow({ window: 'mini', origin: 'http://127.0.0.1:8766' })).toBe(true);
+    for (const meta of [{ window: 'main' }, { window: 'settings' }, { window: 'widget' }, { window: 'Mini' }, { window: '' }, {}, null, undefined, 'mini', { window: ['mini'] }]) {
+      expect({ meta, ok: fromMiniWindow(meta) }).toEqual({ meta, ok: false });
     }
   });
 });

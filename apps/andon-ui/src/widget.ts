@@ -1,27 +1,33 @@
-// The Mac app's desk widget (092; design A2, docs/design/desk-widget/chosen/desk-widget.html): its
-// page is this UI's widget view (`?shell=mac&view=widget`, see sidebar.ts `appView`), fed by the same
+// The Mac app's mini mode view (100), in the desk widget's accepted look (092; design A2,
+// docs/design/desk-widget/chosen/desk-widget.html): its page is this UI's mini view
+// (`?shell=mac&view=mini`, see sidebar.ts `appView`), fed by the same
 // `GET /events?settled=summary` stream and board reads as the board (live.ts, state.ts), on every
 // machine. One row per project with live work, labeled with `projectLabel` (a remote one names its
 // machine); each job a pill of four segments (spec, build, review, approve): its current segment in
 // its stage's color, earlier ones dimmed, later ones empty; a needs-human job's current segment (the
-// stage it stopped from) red, the pill glowing red; a job the widget saw live that then merged goes
+// stage it stopped from) red, the pill glowing red; a job the mini view saw live that then merged goes
 // green, then leaves. An epic's member jobs sit in one bracket on their project's row. Each pill has
 // a tooltip, and a footer reads "<n> needs you" (the tray badge's count) with the live and merged
-// counts. Everything here is pure and DOM-free; DeskWidget.svelte renders it and animates it.
-// The widget talks to the Mac app through three methods only, each answered only for the widget
-// window: `openJob` (a pill's project id and job id), `showAndon` (no params), and `fitWidget` (the
-// glass's height, so the window fits it and its place is remembered). Its glass drags the window
-// (`win.startDrag`) once the mouse moves past a small slop, so a click stays a click.
+// counts. Everything here is pure and DOM-free; MiniView.svelte renders it and animates it.
+// The mini view talks to the Mac app through five methods only: `openJob` (a pill's project id and
+// job id: back to the full app on that job), `showAndon` (no params: back to the full app), and
+// `fitWidget` (the glass's height, so the window fits it and its place is remembered), each answered
+// only for the mini window; and the board's own `jobMenu` and `epicMenu` (a pill's or an epic
+// bracket's right-click menu, armed for what is under the pointer; `jobMenu(null)` disarms). Its
+// glass drags the window (`win.startDrag`) once the mouse moves past a small slop, so a click stays a
+// click; a single click on the glass does nothing, a double-click goes back to the full app.
 import type { BoardJob } from './board';
+import { EPIC_MENU_ATTR, EPIC_MENU_METHOD, EPIC_MENU_PROJECT_ATTR } from './epicmenu';
 import { isRecord } from './job';
 import type { Job, WorkingStage } from './job';
+import { JOB_MENU_ATTR, JOB_MENU_METHOD, JOB_MENU_PROJECT_ATTR } from './jobmenu';
 import { placed, projectLabel } from './machines';
 import { ALL, boardJobs, needsHuman } from './projects';
 import type { JobRef } from './route';
 import type { ShellMode } from './sidebar';
 import type { UiState } from './state';
 
-/** The widget page's three Mac app backend methods (tinyjs.json's `api` gate enables each by name). */
+/** The mini page's three Mac app backend methods of its own (tinyjs.json's `api` gate enables each by name). */
 export const OPEN_JOB_METHOD = 'openJob';
 export const SHOW_ANDON_METHOD = 'showAndon';
 export const FIT_WIDGET_METHOD = 'fitWidget';
@@ -78,7 +84,7 @@ export interface WidgetView {
 const SEGMENT_OF: Record<WorkingStage, number> = { claimed: 0, spec: 0, build: 1, review: 2, approve: 3 };
 const isWorking = (stage: string): stage is WorkingStage => Object.hasOwn(SEGMENT_OF, stage);
 
-/** A job the widget shows live: a working stage, or needs-human. */
+/** A job the mini view shows live: a working stage, or needs-human. */
 export const isLive = (j: Pick<Job, 'stage'>): boolean => isWorking(j.stage) || j.stage === 'needs-human';
 
 /** The working stage a needs-human job stopped from: `stoppedFrom`, else its last working stage on
@@ -165,7 +171,7 @@ const RANK: Record<PillTone, number> = { human: 0, approve: 1, merged: 1, review
 const byRank = (a: Pill, b: Pill): number => RANK[a.tone] - RANK[b.tone] || a.id.localeCompare(b.id);
 
 // ---- watching merges ----
-// A "just merged" pill is a job the widget saw live that then merged: it shows green for
+// A "just merged" pill is a job the mini view saw live that then merged: it shows green for
 // MERGED_SHOW_MS, then leaves. A job already merged when the page loads never shows. "merged" in the
 // footer counts the merges seen since the page loaded.
 
@@ -199,7 +205,7 @@ export function watchMerges(w: MergeWatch, jobs: readonly BoardJob[], now: numbe
 
 // ---- the view ----
 
-/** The widget's view of the board: a row per project with live work (or a job fading after its
+/** The mini view of the board: a row per project with live work (or a job fading after its
  *  merge), by label; the footer's counts; empty when no project has any. */
 export function widgetView(s: UiState, watch: MergeWatch): WidgetView {
   const jobs = boardJobs(s, ALL);
@@ -255,8 +261,19 @@ export function pressMove(p: Press, x: number, y: number): { press: Press; drag:
   return { press: { ...p, dragging: true }, drag: true };
 }
 
-/** A press that ends without having dragged is a click on the glass (Andon comes forward). */
+/** A press that ends without having dragged is a click on the glass. */
 export const pressClick = (p: Press): boolean => !p.dragging;
+
+/** What the release of a press on the glass does: `expand` (back to the full app) for the second
+ *  click of a double-click (`detail`, the click count the mouse-up carries, is 2 or more), `fit`
+ *  after a drag (the window moved: report its place), else nothing (a single click stays in mini mode). */
+export function glassRelease(p: Press, detail: number): 'expand' | 'fit' | 'none' {
+  if (p.dragging) return 'fit';
+  return detail >= 2 ? 'expand' : 'none';
+}
+
+/** A pill's click opens its job only for a plain primary click: a control-click opens its menu instead. */
+export const pillOpens = (e: { button: number; ctrlKey: boolean }): boolean => e.button === 0 && !e.ctrlKey;
 
 /** The height the window fits to: the glass's, whole points, within the Mac app's bounds. */
 export const FIT_MIN = 48;
@@ -283,22 +300,85 @@ export function tipPlace(anchor: Box, glass: { width: number; height: number }, 
   return { x, y };
 }
 
+// ---- the right-click menus ----
+// Tiny's context menu is one setting for the window, so (as on the board) the page arms it for what
+// the pointer is on: a pill (marked as a board job token is, JOB_MENU_ATTR and JOB_MENU_PROJECT_ATTR)
+// gets its job's menu, an epic's bracket (EPIC_MENU_ATTR and EPIC_MENU_PROJECT_ATTR) its epic's,
+// and anywhere else disarms (WebKit's own menu). A pill inside a bracket is the pill's.
+
+/** What the pointer is on: a pill's job, an epic's bracket, or neither. */
+export type MiniMenu = { kind: 'job'; project: string; job: string } | { kind: 'epic'; project: string; epic: string } | null;
+
+interface Marked {
+  closest(selector: string): unknown;
+}
+const isMarked = (v: unknown): v is Marked => isRecord(v) && typeof v.closest === 'function';
+function attr(el: unknown, name: string): string | null {
+  if (!isRecord(el) || typeof el.getAttribute !== 'function') return null;
+  const v: unknown = Reflect.apply(el.getAttribute, el, [name]);
+  return typeof v === 'string' && v !== '' ? v : null;
+}
+
+/** The menu a pointer on `target` gets: the nearest pill's job, else the nearest bracket's epic, else none. */
+export function miniMenuAt(target: unknown): MiniMenu {
+  if (!isMarked(target)) return null;
+  const pill: unknown = target.closest(`[${JOB_MENU_ATTR}]`);
+  const job = attr(pill, JOB_MENU_ATTR);
+  const jp = attr(pill, JOB_MENU_PROJECT_ATTR);
+  if (job !== null && jp !== null) return { kind: 'job', project: jp, job };
+  const bracket: unknown = target.closest(`[${EPIC_MENU_ATTR}]`);
+  const epic = attr(bracket, EPIC_MENU_ATTR);
+  const ep = attr(bracket, EPIC_MENU_PROJECT_ATTR);
+  return epic !== null && ep !== null ? { kind: 'epic', project: ep, epic } : null;
+}
+
+const sameMenu = (a: MiniMenu, b: MiniMenu): boolean =>
+  a === null || b === null ? a === b : a.kind === 'job' ? b.kind === 'job' && a.project === b.project && a.job === b.job : b.kind === 'epic' && a.project === b.project && a.epic === b.epic;
+
+export interface MiniMenuArmer {
+  /** The pointer moved onto `target`: ask when what is under it changed. */
+  point(target: unknown): void;
+  /** A press on `target`: when it opens the menu (the secondary button, or a control-click), ask again. */
+  press(target: unknown, e: { button: number; ctrlKey: boolean }): void;
+  /** The pointer left the window. */
+  leave(): void;
+}
+
+/** Arms the window's menu as the pointer moves: one ask per change of what is under it, and one per opening press. */
+export function miniMenuArmer(ask: (m: MiniMenu) => void): MiniMenuArmer {
+  let armed: MiniMenu = null;
+  const set = (next: MiniMenu, force: boolean): void => {
+    if (!force && sameMenu(next, armed)) return;
+    armed = next;
+    ask(next);
+  };
+  return {
+    point: (target) => set(miniMenuAt(target), false),
+    press: (target, e) => {
+      if (e.button === 2 || (e.button === 0 && e.ctrlKey)) set(miniMenuAt(target), true);
+    },
+    leave: () => set(null, false),
+  };
+}
+
 // ---- the Mac app ----
 
-/** What the widget page asks of the Mac app. Each call's failure is ignored (nothing happens). */
+/** What the mini page asks of the Mac app. Each call's failure is ignored (nothing happens). */
 export interface WidgetApi {
   openJob(project: string, job: string): void;
   showAndon(): void;
   fit(height: number): void;
+  /** Arms the window's right-click menu: a job's, an epic's, or (null) none. */
+  menu(m: MiniMenu): void;
   /** Starts the native window drag (the mouse button is down). */
   drag(): Promise<void>;
 }
 
 /**
- * How the widget page talks to the Mac app: Tiny's backend call, only ever with the three fixed
- * method names (a pill's `{ project, job }`, nothing, or `{ height }`), and Tiny's own window drag.
- * Found by narrowing the page's `window.tiny` (passed in as `unknown`). Null in a browser, or when it
- * isn't there.
+ * How the mini page talks to the Mac app: Tiny's backend call, only ever with the fixed method names
+ * (a pill's `{ project, job }`, nothing, or `{ height }`; and the board's job and epic menus, with
+ * `{ project, job }`, `{ project, epic }`, or null to disarm), and Tiny's own window drag. Found by
+ * narrowing the page's `window.tiny` (passed in as `unknown`). Null in a browser, or when it isn't there.
  */
 export function widgetCaller(mode: ShellMode, host: unknown): WidgetApi | null {
   if (mode !== 'mac' || !isRecord(host) || !isRecord(host.api)) return null;
@@ -321,12 +401,13 @@ export function widgetCaller(mode: ShellMode, host: unknown): WidgetApi | null {
     openJob: (project, job) => send(() => Reflect.apply(call, api, [OPEN_JOB_METHOD, { project, job }])),
     showAndon: () => send(() => Reflect.apply(call, api, [SHOW_ANDON_METHOD, null])),
     fit: (height) => send(() => Reflect.apply(call, api, [FIT_WIDGET_METHOD, { height }])),
+    menu: (m) => send(() => Reflect.apply(call, api, m === null ? [JOB_MENU_METHOD, null] : m.kind === 'job' ? [JOB_MENU_METHOD, { project: m.project, job: m.job }] : [EPIC_MENU_METHOD, { project: m.project, epic: m.epic }])),
     drag: async () => {
       if (win === null || typeof startDrag !== 'function') return;
       try {
         await Reflect.apply(startDrag, win, []);
       } catch {
-        // no drag: the widget stays where it is
+        // no drag: the mini view stays where it is
       }
     },
   };
@@ -344,6 +425,3 @@ export function openJobPush(data: unknown, listed: readonly { id: string }[]): J
   if (typeof project !== 'string' || typeof id !== 'string' || id === '' || !listed.some((p) => p.id === project)) return null;
   return { project, id };
 }
-
-/** The desk widget event's `on`, or null for a malformed payload (which changes nothing). */
-export const deskWidgetOn = (data: unknown): boolean | null => (isRecord(data) && typeof data.on === 'boolean' ? data.on : null);
