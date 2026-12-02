@@ -67,6 +67,7 @@ function fakeApp(state: MacWinState | null, fail: Failures = {}): { app: MacApp;
       zoom: () => calls.push(`${id}.zoom`),
       setResizable: (on) => calls.push(`${id}.resizable(${on})`),
       setSize: (w, h) => calls.push(`${id}.setSize(${w}x${h})`),
+      setMinSize: (w, h) => calls.push(`${id}.setMinSize(${w}x${h})`),
       close: () => calls.push(`${id}.close`),
       hide: (opts) => calls.push(`${id}.hide(${JSON.stringify(opts)})`),
       setLevel: (level) => calls.push(`${id}.level(${level})`),
@@ -524,6 +525,7 @@ function menuApp(stored: unknown): { app: MacApp; log: unknown[][]; store: Map<s
     zoom: () => log.push([`${id}.zoom`]),
     setResizable: (on) => log.push([`${id}.resizable`, on]),
     setSize: (w, h) => log.push([`${id}.setSize`, w, h]),
+    setMinSize: (w, h) => log.push([`${id}.setMinSize`, w, h]),
     close: () => {
       open.delete(id);
       log.push([`${id}.close`]);
@@ -3463,14 +3465,14 @@ test('100 AC2: ⇧⌘M, the tray item, the tray click, ⌘0, Show Andon, or the 
     const w = await initMini();
     await onMenu(MINI_MODE_ID, w.app);
     await settle();
-    // the mini view sits at (400, 500) on the main display when it is left
-    w.main.current = { ...st(false), x: 400, y: 500, local: { x: 400, y: 500 }, screenId: 1 };
+    // the mini view sits at (400, 500) on the main display, 332 wide, when it is left
+    w.main.current = { ...st(false), x: 400, y: 500, width: 332, local: { x: 400, y: 500 }, screenId: 1 };
     w.log.length = 0;
     await way.leave(w.app);
     await settle();
     const name = way.name;
     expect({ name, closed: w.log.filter((e) => e[0] === 'mini.close').length, open: w.open.has('mini') }).toEqual({ name, closed: 1, open: false });
-    expect({ name, saved: w.store.get('deskWidgetPlaces') }).toEqual({ name, saved: { last: 'MAIN-UUID', spots: { 'MAIN-UUID': { x: 400, y: 500 } } } });
+    expect({ name, saved: w.store.get('deskWidgetPlaces') }).toEqual({ name, saved: { last: 'MAIN-UUID', spots: { 'MAIN-UUID': { x: 400, y: 500, width: 332 } } } });
     expect(at(w.log, 'store.set')).toBeLessThan(at(w.log, 'mini.close'));
     expect({ name, closeFirst: at(w.log, 'mini.close') < at(w.log, 'main.show') }).toEqual({ name, closeFirst: true }); // never both shown
     if (way.moved) expect({ name, shown: w.log.filter((e) => String(e[0]).startsWith('main.')) }).toEqual({ name, shown: [['main.allSpaces', true], ['main.show'], ['main.allSpaces', false]] });
@@ -3510,7 +3512,7 @@ test('100 AC2: from any other window, or with malformed params, the mini view me
     expect(await showAndon(null, w.app, meta)).toBe(false);
     expect({ meta, ok: await showAndon({}, w.app, meta) }).toEqual({ meta, ok: false }); // 103 AC3
     expect({ meta, ok: await api.showAndon({}, w.app, meta) }).toEqual({ meta, ok: false });
-    expect(await fitWidget({ height: 120 }, w.app, meta)).toBe(false);
+    expect(await fitWidget({ width: 332, height: 120 }, w.app, meta)).toBe(false);
   }
   for (const bad of [null, {}, { project: 'aaaaaaaaaaaa' }, { project: 'aaaaaaaaaaaa', job: 'nope' }, { project: 'factory', job: '092-x' }, { ...job, extra: 1 }, [job]]) {
     expect({ bad, ok: await openJob(bad, w.app, MINI_META) }).toEqual({ bad, ok: false });
@@ -3519,7 +3521,7 @@ test('100 AC2: from any other window, or with malformed params, the mini view me
     expect({ bad, ok: await showAndon(bad, w.app, MINI_META) }).toEqual({ bad, ok: false });
     expect({ bad, ok: await api.showAndon(bad, w.app, MINI_META) }).toEqual({ bad, ok: false });
   }
-  for (const bad of [null, {}, { height: 10 }, { height: 10000 }, { height: 120.5 }, { height: '120' }, { height: 120, width: 900 }]) {
+  for (const bad of [null, {}, { height: 120 }, { width: 332 }, { width: 332, height: 10 }, { width: 332, height: 10000 }, { width: 332, height: 120.5 }, { width: 332, height: '120' }, { height: 120, width: 900 }, { height: 120, width: 200 }, { height: 120, width: 332.5 }, { height: 120, width: 332, x: 0 }]) {
     expect({ bad, ok: await fitWidget(bad, w.app, MINI_META) }).toEqual({ bad, ok: false });
   }
   expect(w.log).toEqual([]);
@@ -3669,10 +3671,10 @@ test('100 AC5: no remembered place: the top-right corner of the display the main
 test('100 AC5: a remembered place on the last display wins, kept inside its visible frame; leaving remembers it, and it comes back there', async () => {
   const w = await initMini({ miniMode: true, deskWidgetPlaces: { last: 'MAIN-UUID', spots: { 'MAIN-UUID': { x: 5000, y: 300 } } } });
   expect(miniOpens(w.log)[0]).toEqual(['win.open', 'mini', miniWindow(8766, { x: 1728 - 332, y: 300 })]);
-  w.main.current = { ...st(false), x: 400, y: 500, local: { x: 400, y: 500 }, screenId: 1 };
+  w.main.current = { ...st(false), x: 400, y: 500, width: 332, local: { x: 400, y: 500 }, screenId: 1 };
   await onMenu(MINI_MODE_ID, w.app);
   await settle();
-  expect(w.store.get('deskWidgetPlaces')).toEqual({ last: 'MAIN-UUID', spots: { 'MAIN-UUID': { x: 400, y: 500 } } });
+  expect(w.store.get('deskWidgetPlaces')).toEqual({ last: 'MAIN-UUID', spots: { 'MAIN-UUID': { x: 400, y: 500, width: 332 } } });
   w.main.current = { ...st(false), screenId: 2 }; // the main window moved to the side display: the last display still wins
   w.log.length = 0;
   await onMenu(MINI_MODE_ID, w.app);
@@ -3685,14 +3687,124 @@ test("100 AC5: the mini page fits the window to its glass, and the window's spot
   const w = await initMini({ miniMode: true });
   w.main.current = { ...st(false), local: { x: 1300, y: 60 }, screenId: 1 };
   w.log.length = 0;
-  expect(await api.fitWidget({ height: 158 }, w.app, MINI_META)).toBe(true);
+  expect(await api.fitWidget({ width: 332, height: 158 }, w.app, MINI_META)).toBe(true);
   expect(w.log[0]).toEqual(['mini.setSize', 332, 158]);
-  expect(w.store.get('deskWidgetPlaces')).toEqual({ last: 'MAIN-UUID', spots: { 'MAIN-UUID': { x: 1300, y: 60 } } });
-  // the same spot again: nothing more is written
+  expect(w.store.get('deskWidgetPlaces')).toEqual({ last: 'MAIN-UUID', spots: { 'MAIN-UUID': { x: 1300, y: 60, width: 332 } } });
+  // the same spot and width again: nothing more is written
   w.log.length = 0;
-  await fitWidget({ height: 160 }, w.app, MINI_META);
+  await fitWidget({ width: 332, height: 160 }, w.app, MINI_META);
   expect(w.log.filter((e) => e[0] === 'store.set')).toEqual([]);
   await onTray(QUIT_ID, w.app);
+});
+
+// ---- a resizable mini view (104) ----
+
+/** A short display (a small external screen): its visible height caps the mini view below 720. */
+const SHORT_SCREEN = { id: 3, uid: 'SHORT-UUID', primary: false, x: -1024, y: 0, width: 1024, height: 520, visible: { x: -1024, y: 0, width: 1024, height: 520 } };
+/** The mini window's state: at `local` on display `screenId`, `width` x `height`. */
+const miniAt = (screenId: number, local: { x: number; y: number }, width: number, height = 158): MacWinState => ({ ...st(false), x: local.x, y: local.y, width, height, outer: { width, height }, local, screenId });
+const setSizes = (log: unknown[][]): unknown[][] => log.filter((e) => e[0] === 'mini.setSize');
+const placeWrites = (log: unknown[][]): unknown[][] => log.filter((e) => e[0] === 'store.set' && e[1] === 'deskWidgetPlaces');
+
+test('104 AC1: once open, the mini window has a minimum size of 240 wide', async () => {
+  const w = await initMini();
+  w.log.length = 0;
+  await onMenu(MINI_MODE_ID, w.app);
+  await settle();
+  expect(w.log).toContainEqual(['mini.setMinSize', 240, 48]);
+  expect(at(w.log, 'win.open')).toBeLessThan(at(w.log, 'mini.setMinSize'));
+  await onTray(QUIT_ID, w.app);
+});
+
+test('104 AC1, AC2: fitWidget sets the window to the width and the height capped by its display; a drag that changed the height settles back', async () => {
+  const w = await initMini({ miniMode: true });
+  w.app.screens = async () => [MAIN_SCREEN, SIDE_SCREEN, SHORT_SCREEN];
+  // on the main display (visible 1092 tall): the cap is 720
+  w.main.current = miniAt(1, { x: 40, y: 60 }, 332);
+  w.log.length = 0;
+  expect(await fitWidget({ width: 480, height: 300 }, w.app, MINI_META)).toBe(true);
+  expect(await fitWidget({ width: 480, height: 720 }, w.app, MINI_META)).toBe(true);
+  // on a short display (visible 520 tall): the cap is 520 - 2 * 20
+  w.main.current = miniAt(3, { x: 40, y: 60 }, 480);
+  expect(await fitWidget({ width: 480, height: 700 }, w.app, MINI_META)).toBe(true);
+  // a hand drag left the window 900 tall: the page's fit sets it back to its content
+  w.main.current = miniAt(1, { x: 40, y: 60 }, 480, 900);
+  expect(await fitWidget({ width: 480, height: 158 }, w.app, MINI_META)).toBe(true);
+  // no state to read: the plain bound caps it
+  w.main.current = 'fail';
+  await logging(async () => expect(await fitWidget({ width: 300, height: 720 }, w.app, MINI_META)).toBe(true));
+  expect(setSizes(w.log)).toEqual([
+    ['mini.setSize', 480, 300],
+    ['mini.setSize', 480, 720],
+    ['mini.setSize', 480, 480],
+    ['mini.setSize', 480, 158],
+    ['mini.setSize', 300, 720],
+  ]);
+  await onTray(QUIT_ID, w.app);
+});
+
+test('104 AC7: a fit whose width or place changed writes the places; a fit that changed nothing writes nothing', async () => {
+  const w = await initMini({ miniMode: true });
+  w.main.current = miniAt(1, { x: 40, y: 60 }, 332);
+  w.log.length = 0;
+  await fitWidget({ width: 332, height: 158 }, w.app, MINI_META);
+  expect(placeWrites(w.log)).toEqual([['store.set', 'deskWidgetPlaces', { last: 'MAIN-UUID', spots: { 'MAIN-UUID': { x: 40, y: 60, width: 332 } } }]]);
+  // the same width and place, a new height: nothing is written
+  w.log.length = 0;
+  await fitWidget({ width: 332, height: 200 }, w.app, MINI_META);
+  expect(placeWrites(w.log)).toEqual([]);
+  // a new width at the same place: written
+  w.log.length = 0;
+  await fitWidget({ width: 500, height: 200 }, w.app, MINI_META);
+  expect(placeWrites(w.log)).toEqual([['store.set', 'deskWidgetPlaces', { last: 'MAIN-UUID', spots: { 'MAIN-UUID': { x: 40, y: 60, width: 500 } } }]]);
+  // a new place at the same width: written
+  w.main.current = miniAt(1, { x: 90, y: 60 }, 500);
+  w.log.length = 0;
+  await fitWidget({ width: 500, height: 200 }, w.app, MINI_META);
+  expect(placeWrites(w.log)).toEqual([['store.set', 'deskWidgetPlaces', { last: 'MAIN-UUID', spots: { 'MAIN-UUID': { x: 90, y: 60, width: 500 } } }]]);
+  await onTray(QUIT_ID, w.app);
+});
+
+test('104 AC7: the mini window opens at the width and place remembered on its display', async () => {
+  const w = await initMini({ miniMode: true, deskWidgetPlaces: { last: 'MAIN-UUID', spots: { 'MAIN-UUID': { x: 40, y: 60, width: 500 } } } });
+  expect(miniOpens(w.log)).toEqual([['win.open', 'mini', miniWindow(8766, { x: 40, y: 60 }, 500)]]);
+  expect(miniOpens(w.log)[0]?.[2]).toMatchObject({ size: '500x64' });
+  // a spot stored before 104 (no width) opens at 332
+  const old = await initMini({ miniMode: true, deskWidgetPlaces: { last: 'MAIN-UUID', spots: { 'MAIN-UUID': { x: 40, y: 60 } } } });
+  expect(miniOpens(old.log)).toEqual([['win.open', 'mini', miniWindow(8766, { x: 40, y: 60 }, 332)]]);
+  await onTray(QUIT_ID, w.app);
+  await onTray(QUIT_ID, old.app);
+});
+
+test('104 AC7: leaving mini mode and a relaunch bring it back at the same width on that display; another display keeps its own', async () => {
+  const w = await initMini({ miniMode: true });
+  // resized to 500 on the main display, then moved to the side display and resized to 260 there
+  w.main.current = miniAt(1, { x: 40, y: 60 }, 500);
+  await fitWidget({ width: 500, height: 158 }, w.app, MINI_META);
+  w.main.current = miniAt(2, { x: 100, y: 300 }, 260);
+  await fitWidget({ width: 260, height: 158 }, w.app, MINI_META);
+  // back on the main display, then left there
+  w.main.current = miniAt(1, { x: 40, y: 60 }, 500);
+  await fitWidget({ width: 500, height: 158 }, w.app, MINI_META);
+  await onMenu(MINI_MODE_ID, w.app);
+  await settle();
+  const saved = w.store.get('deskWidgetPlaces');
+  const spots = { 'SIDE-UUID': { x: 100, y: 300, width: 260 }, 'MAIN-UUID': { x: 40, y: 60, width: 500 } };
+  expect(saved).toEqual({ last: 'MAIN-UUID', spots });
+  // entering again in this launch: the same width there
+  w.log.length = 0;
+  await onMenu(MINI_MODE_ID, w.app);
+  await settle();
+  expect(miniOpens(w.log)).toEqual([['win.open', 'mini', miniWindow(8766, { x: 40, y: 60 }, 500)]]);
+  await onTray(QUIT_ID, w.app);
+  // a relaunch with what was stored: the same width on the main display
+  const again = await initMini({ miniMode: true, deskWidgetPlaces: saved });
+  expect(miniOpens(again.log)).toEqual([['win.open', 'mini', miniWindow(8766, { x: 40, y: 60 }, 500)]]);
+  await onTray(QUIT_ID, again.app);
+  // left on the side display instead: it comes back there at its own width
+  const side = await initMini({ miniMode: true, deskWidgetPlaces: { last: 'SIDE-UUID', spots } });
+  expect(miniOpens(side.log)).toEqual([['win.open', 'mini', miniWindow(8766, { x: 1728 + 100, y: -200 + 300 }, 260)]]);
+  await onTray(QUIT_ID, side.app);
 });
 
 test('100 AC7: whatever deskWidget is stored, there is no desk widget: no item, no window, no desktop level, no push, no setting', async () => {

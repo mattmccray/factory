@@ -67,6 +67,14 @@ import {
   WIDGET_MARGIN,
   WIDGET_PLACES_KEY,
   WIDGET_SIZE,
+  WIDGET_MAX_HEIGHT,
+  WIDGET_MAX_WIDTH,
+  WIDGET_MIN_HEIGHT,
+  WIDGET_MIN_WIDTH,
+  WIDGET_OPEN_HEIGHT,
+  WIDGET_WIDTH,
+  widgetHeightCap,
+  widgetWidth,
   miniUrl,
   miniWindow,
   rememberPlace,
@@ -75,7 +83,7 @@ import {
   widgetPlacement,
   windowMenu,
 } from './appmenu';
-import type { Menu, MenuItem, MenuState, StartWorkPush, ViewState, WidgetScreen } from './appmenu';
+import type { Menu, MenuItem, MenuState, StartWorkPush, ViewState, WidgetPlaces, WidgetScreen } from './appmenu';
 
 /** A menu state: the defaults (everything shown, Needs Me off, no inspector), with `over` on top. */
 const ms = (over: Partial<Omit<MenuState, 'view'>> = {}, view: Partial<ViewState> = {}): MenuState => ({ statusBarHidden: false, mergedHidden: false, miniMode: false, ...over, view: { ...DEFAULT_VIEW, ...view } });
@@ -570,6 +578,8 @@ describe('100 AC1, AC5: the mini window', () => {
   });
 
   const SIZE = { width: 332, height: 64 };
+  /** Where it opens, at the open height (`WIDGET_OPEN_HEIGHT`). */
+  const place = (screens: readonly WidgetScreen[], places: WidgetPlaces, home: string | null = null) => widgetPlacement(screens, places, SIZE.height, home);
   /** A display: its frame, with a 25-point menu bar on the main one. */
   const screen = (uid: string, x: number, y: number, width: number, height: number, primary = false): WidgetScreen => ({
     uid,
@@ -585,50 +595,50 @@ describe('100 AC1, AC5: the mini window', () => {
 
   test('the first time: the top-right corner of the main display, below the menu bar', () => {
     expect(WIDGET_MARGIN).toBe(20);
-    expect(widgetPlacement([SIDE, MAIN], NO_PLACES, SIZE)).toEqual({ x: 1728 - 332 - 20, y: 25 + 20 });
+    expect(place([SIDE, MAIN], NO_PLACES)).toEqual({ x: 1728 - 332 - 20, y: 25 + 20, width: 332 });
   });
 
   test('a remembered spot on a display: placed there, on the display it was left on', () => {
     const places = rememberPlace(NO_PLACES, 'SIDE-UUID', { x: 100, y: 300 });
     expect(places).toEqual({ last: 'SIDE-UUID', spots: { 'SIDE-UUID': { x: 100, y: 300 } } });
-    expect(widgetPlacement([MAIN, SIDE], places, SIZE)).toEqual({ x: 1728 + 100, y: -200 + 300 });
+    expect(place([MAIN, SIDE], places)).toEqual({ x: 1728 + 100, y: -200 + 300, width: 332 });
     // per display: the main display keeps its own spot
     const both = rememberPlace(rememberPlace(NO_PLACES, 'MAIN-UUID', { x: 40, y: 60 }), 'SIDE-UUID', { x: 100, y: 300 });
     expect(both.spots['MAIN-UUID']).toEqual({ x: 40, y: 60 });
-    expect(widgetPlacement([MAIN, SIDE], { ...both, last: 'MAIN-UUID' }, SIZE)).toEqual({ x: 40, y: 60 });
+    expect(place([MAIN, SIDE], { ...both, last: 'MAIN-UUID' })).toEqual({ x: 40, y: 60, width: 332 });
   });
 
   test('the display it was left on is gone: the main display, at its own spot or the top-right corner', () => {
     const places = rememberPlace(NO_PLACES, 'SIDE-UUID', { x: 100, y: 300 });
-    expect(widgetPlacement([MAIN], places, SIZE)).toEqual({ x: 1728 - 332 - 20, y: 45 });
+    expect(place([MAIN], places)).toEqual({ x: 1728 - 332 - 20, y: 45, width: 332 });
     const withMain = { last: 'SIDE-UUID', spots: { 'MAIN-UUID': { x: 500, y: 500 }, 'SIDE-UUID': { x: 100, y: 300 } } };
-    expect(widgetPlacement([MAIN], withMain, SIZE)).toEqual({ x: 500, y: 500 });
+    expect(place([MAIN], withMain)).toEqual({ x: 500, y: 500, width: 332 });
   });
 
   test('a remembered spot is clamped inside the display\'s visible frame', () => {
-    const off = (x: number, y: number) => widgetPlacement([MAIN], rememberPlace(NO_PLACES, 'MAIN-UUID', { x, y }), SIZE);
-    expect(off(5000, 5000)).toEqual({ x: 1728 - 332, y: 1117 - 64 });
-    expect(off(-300, -40)).toEqual({ x: 0, y: 25 }); // never under the menu bar
-    expect(off(10.6, 99.4)).toEqual({ x: 11, y: 99 });
+    const off = (x: number, y: number) => place([MAIN], rememberPlace(NO_PLACES, 'MAIN-UUID', { x, y }));
+    expect(off(5000, 5000)).toEqual({ x: 1728 - 332, y: 1117 - 64, width: 332 });
+    expect(off(-300, -40)).toEqual({ x: 0, y: 25, width: 332 }); // never under the menu bar
+    expect(off(10.6, 99.4)).toEqual({ x: 11, y: 99, width: 332 });
   });
 
   test("no remembered place: the top-right corner of the main window's display (home), not the main display", () => {
-    expect(widgetPlacement([MAIN, SIDE], NO_PLACES, SIZE, 'SIDE-UUID')).toEqual({ x: 1728 + 2560 - 332 - 20, y: -200 + 20 });
+    expect(place([MAIN, SIDE], NO_PLACES, 'SIDE-UUID')).toEqual({ x: 1728 + 2560 - 332 - 20, y: -200 + 20, width: 332 });
     // a spot remembered on home is used
-    expect(widgetPlacement([MAIN, SIDE], { last: null, spots: { 'SIDE-UUID': { x: 100, y: 300 } } }, SIZE, 'SIDE-UUID')).toEqual({ x: 1728 + 100, y: -200 + 300 });
+    expect(place([MAIN, SIDE], { last: null, spots: { 'SIDE-UUID': { x: 100, y: 300 } } }, 'SIDE-UUID')).toEqual({ x: 1728 + 100, y: -200 + 300, width: 332 });
     // home not connected: the main display
-    expect(widgetPlacement([MAIN], NO_PLACES, SIZE, 'GONE-UUID')).toEqual({ x: 1728 - 332 - 20, y: 45 });
+    expect(place([MAIN], NO_PLACES, 'GONE-UUID')).toEqual({ x: 1728 - 332 - 20, y: 45, width: 332 });
   });
 
   test('a remembered last display wins over home', () => {
     const places = rememberPlace(NO_PLACES, 'MAIN-UUID', { x: 40, y: 60 });
-    expect(widgetPlacement([MAIN, SIDE], places, SIZE, 'SIDE-UUID')).toEqual({ x: 40, y: 60 });
+    expect(place([MAIN, SIDE], places, 'SIDE-UUID')).toEqual({ x: 40, y: 60, width: 332 });
   });
 
   test('no usable display: no position (the window opens where Tiny puts it)', () => {
-    expect(widgetPlacement([], NO_PLACES, SIZE)).toBeNull();
-    expect(widgetPlacement([{ ...MAIN, width: 0 }], NO_PLACES, SIZE)).toBeNull();
-    expect(widgetPlacement([{ ...MAIN, primary: false }], NO_PLACES, SIZE)).toEqual({ x: 1728 - 332 - 20, y: 45 }); // no main display flag: the first
+    expect(place([], NO_PLACES)).toBeNull();
+    expect(place([{ ...MAIN, width: 0 }], NO_PLACES)).toBeNull();
+    expect(place([{ ...MAIN, primary: false }], NO_PLACES)).toEqual({ x: 1728 - 332 - 20, y: 45, width: 332 }); // no main display flag: the first
   });
 
   test('the stored places are narrowed: malformed is none, a bad entry is dropped, at most MAX_PLACES kept', () => {
@@ -649,9 +659,92 @@ describe('100 AC1, AC5: the mini window', () => {
     const p = storedPlaces(JSON.parse('{"last":"__proto__","spots":{"__proto__":{"x":5,"y":6}}}'));
     expect(Object.hasOwn(p.spots, '__proto__')).toBe(true);
     expect(Object.getPrototypeOf(p.spots)).toBe(Object.prototype);
-    expect(widgetPlacement([{ ...MAIN, uid: '__proto__' }], p, SIZE)).toEqual({ x: 5, y: 25 }); // y clamped below the menu bar
+    expect(place([{ ...MAIN, uid: '__proto__' }], p)).toEqual({ x: 5, y: 25, width: 332 }); // y clamped below the menu bar
     const again = rememberPlace(p, '__proto__', { x: 9, y: 90 });
     expect(Object.getPrototypeOf(again.spots)).toBe(Object.prototype);
     expect(again.spots).toEqual(Object.fromEntries([['__proto__', { x: 9, y: 90 }]]));
+  });
+});
+
+describe('104 AC6: widths in the stored places', () => {
+  /** A display: its frame, with a 25-point menu bar on the main one. */
+  const screen = (uid: string, x: number, y: number, width: number, height: number, primary = false): WidgetScreen => ({
+    uid,
+    primary,
+    x,
+    y,
+    width,
+    height,
+    visible: { x, y: primary ? y + 25 : y, width, height: primary ? height - 25 : height },
+  });
+  const MAIN = screen('MAIN-UUID', 0, 0, 1728, 1117, true);
+  const SIDE = screen('SIDE-UUID', 1728, -200, 2560, 1440);
+
+  test('the bounds: 240–640 wide, 332 the first time, opening at the nearly empty panel\'s height', () => {
+    expect([WIDGET_MIN_WIDTH, WIDGET_MAX_WIDTH, WIDGET_WIDTH, WIDGET_OPEN_HEIGHT]).toEqual([240, 640, 332, 64]);
+    expect(WIDGET_SIZE).toBe('332x64');
+    expect([widgetWidth(300), widgetWidth(200), widgetWidth(900), widgetWidth(400.6)]).toEqual([300, 240, 640, 401]);
+    for (const v of [Number.NaN, Number.POSITIVE_INFINITY, '400', null, undefined, {}]) expect({ v, w: widgetWidth(v) }).toEqual({ v, w: null });
+  });
+
+  test("storedPlaces keeps a spot's whole width within 240–640, clamps or drops a bad one (the spot keeps its place), and loads spots from before 104", () => {
+    const p = storedPlaces({
+      last: 'A',
+      spots: {
+        A: { x: 1, y: 2, width: 480 },
+        B: { x: 3, y: 4 }, // before 104: no width
+        C: { x: 5, y: 6, width: 9000 }, // clamped
+        D: { x: 7, y: 8, width: 100 }, // clamped
+        E: { x: 9, y: 10, width: 'wide' }, // dropped, place kept
+        F: { x: 11, y: 12, width: Number.NaN }, // dropped, place kept
+        G: { x: 13, y: 14, width: 300.4 }, // whole
+      },
+    });
+    expect(p).toEqual({
+      last: 'A',
+      spots: { A: { x: 1, y: 2, width: 480 }, B: { x: 3, y: 4 }, C: { x: 5, y: 6, width: 640 }, D: { x: 7, y: 8, width: 240 }, E: { x: 9, y: 10 }, F: { x: 11, y: 12 }, G: { x: 13, y: 14, width: 300 } },
+    });
+    expect('width' in (p.spots.B ?? {})).toBe(false);
+  });
+
+  test('rememberPlace records the width with the place; no width given keeps the one remembered there', () => {
+    const one = rememberPlace(NO_PLACES, 'MAIN-UUID', { x: 40, y: 60 }, 500);
+    expect(one).toEqual({ last: 'MAIN-UUID', spots: { 'MAIN-UUID': { x: 40, y: 60, width: 500 } } });
+    expect(rememberPlace(one, 'MAIN-UUID', { x: 50, y: 70 }, 900).spots['MAIN-UUID']).toEqual({ x: 50, y: 70, width: 640 });
+    expect(rememberPlace(one, 'MAIN-UUID', { x: 50, y: 70 }).spots['MAIN-UUID']).toEqual({ x: 50, y: 70, width: 500 });
+    expect(rememberPlace(NO_PLACES, 'MAIN-UUID', { x: 50, y: 70 }).spots['MAIN-UUID']).toEqual({ x: 50, y: 70 });
+    // another display keeps its own width
+    const two = rememberPlace(one, 'SIDE-UUID', { x: 100, y: 300 }, 260);
+    expect(two.spots).toEqual({ 'MAIN-UUID': { x: 40, y: 60, width: 500 }, 'SIDE-UUID': { x: 100, y: 300, width: 260 } });
+    expect(storedPlaces(JSON.parse(JSON.stringify(two)))).toEqual(two); // it round-trips through the store
+  });
+
+  test("widgetPlacement opens at that display's remembered width, kept inside its visible frame at that width", () => {
+    const places = rememberPlace(rememberPlace(NO_PLACES, 'SIDE-UUID', { x: 100, y: 300 }, 260), 'MAIN-UUID', { x: 5000, y: 300 }, 600);
+    expect(widgetPlacement([MAIN, SIDE], places, 64)).toEqual({ x: 1728 - 600, y: 300, width: 600 }); // clamped at 600 wide, not 332
+    expect(widgetPlacement([MAIN, SIDE], { ...places, last: 'SIDE-UUID' }, 64)).toEqual({ x: 1728 + 100, y: -200 + 300, width: 260 });
+    // a remembered width with no spot of its own elsewhere: the corner, at that width
+    const mainOnly = { last: 'MAIN-UUID', spots: { 'MAIN-UUID': { x: 5000, y: 300, width: 600 } } };
+    expect(widgetPlacement([SIDE], mainOnly, 64)).toEqual({ x: 1728 + 2560 - 332 - 20, y: -200 + 20, width: 332 });
+  });
+
+  test('the first opening on a display with no remembered width is 332 wide', () => {
+    expect(widgetPlacement([MAIN], NO_PLACES, 64)).toEqual({ x: 1728 - 332 - 20, y: 45, width: 332 });
+    expect(widgetPlacement([MAIN], { last: 'MAIN-UUID', spots: { 'MAIN-UUID': { x: 40, y: 60 } } }, 64)).toEqual({ x: 40, y: 60, width: 332 });
+    expect(miniWindow(8766).size).toBe('332x64');
+    expect(miniWindow(8766, { x: 1, y: 2 }, 480)).toEqual({ ...miniWindow(8766), size: '480x64', x: 1, y: 2 });
+    expect(miniWindow(8766, null, 9000).size).toBe('640x64');
+  });
+});
+
+describe('104 AC2: the height cap from the display', () => {
+  test("the smaller of 720 and the display's visible height minus twice WIDGET_MARGIN", () => {
+    expect(widgetHeightCap({ x: 0, y: 25, width: 1728, height: 1092 })).toBe(WIDGET_MAX_HEIGHT);
+    expect(widgetHeightCap({ x: 0, y: 25, width: 1280, height: 600 })).toBe(600 - 2 * WIDGET_MARGIN);
+    expect(widgetHeightCap({ x: 0, y: 0, width: 1280, height: 760 })).toBe(720);
+    expect(widgetHeightCap({ x: 0, y: 0, width: 1280, height: 759.5 })).toBe(719);
+    expect(widgetHeightCap({ x: 0, y: 0, width: 100, height: 50 })).toBe(WIDGET_MIN_HEIGHT); // never below the floor
+    expect(widgetHeightCap(null)).toBe(WIDGET_MAX_HEIGHT); // no display known: the plain bound
+    expect(widgetHeightCap({ x: 0, y: 0, width: 0, height: 0 })).toBe(WIDGET_MAX_HEIGHT);
   });
 });
