@@ -891,7 +891,7 @@ test('065 AC3: from any window but About (main, Settings, none), getAbout answer
 });
 
 test('073 AC5: closeAbout from the About window, with no params, closes only the About window', async () => {
-  for (const params of [null, undefined]) {
+  for (const params of [null, undefined, {}]) { // 103 AC4: {} is what the Tiny bridge sends for no params
     const m = menuApp(null);
     m.open.add('about');
     m.open.add('settings');
@@ -911,8 +911,13 @@ test('073 AC5: closeAbout from any window but About, with malformed meta, or wit
     expect({ meta, r: await closeAbout(null, m.app, meta) }).toEqual({ meta, r: false });
     expect({ meta, r: await api.closeAbout({ window: 'about' }, m.app, meta) }).toEqual({ meta, r: false });
   }
-  for (const params of [{}, { window: 'about' }, 'about', 0, false, [], ['main']]) {
+  for (const meta of [{ window: 'main' }, { window: 'settings' }, { window: 'mini' }, {}, null, undefined]) {
+    expect({ meta, r: await closeAbout({}, m.app, meta) }).toEqual({ meta, r: false }); // 103 AC4
+    expect({ meta, r: await api.closeAbout({}, m.app, meta) }).toEqual({ meta, r: false });
+  }
+  for (const params of [{ window: 'about' }, { anything: 1 }, 'about', 0, false, [], ['main']]) {
     expect({ params, r: await closeAbout(params, m.app, ABOUT_META) }).toEqual({ params, r: false });
+    expect({ params, r: await api.closeAbout(params, m.app, ABOUT_META) }).toEqual({ params, r: false });
   }
   expect(m.log).toEqual([]);
 });
@@ -3393,6 +3398,8 @@ test('100 AC1: Window → Mini Mode, the tray menu item, or the shrink button hi
     { name: 'Window menu', enter: (app) => onMenu(MINI_MODE_ID, app) },
     { name: 'tray menu', enter: (app) => onTray(MINI_MODE_ID, app) },
     { name: 'shrink button', enter: (app) => api.enterMini(null, app, MAIN_META) },
+    { name: 'shrink button, through the bridge ({})', enter: (app) => api.enterMini({}, app, MAIN_META) }, // 103 AC2
+    { name: 'enterMini with {}', enter: (app) => enterMini({}, app, MAIN_META) },
   ];
   for (const way of ways) {
     const w = await initMini();
@@ -3427,8 +3434,13 @@ test('100 AC1: enterMini from any other window, or with params, does nothing', a
   w.log.length = 0;
   for (const meta of [MINI_META, { window: 'settings' }, { window: 'about' }, { window: 'widget' }, {}, null, undefined, 'main']) {
     expect({ meta, ok: await enterMini(null, w.app, meta) }).toEqual({ meta, ok: false });
+    expect({ meta, ok: await enterMini({}, w.app, meta) }).toEqual({ meta, ok: false }); // 103 AC2
+    expect({ meta, ok: await api.enterMini({}, w.app, meta) }).toEqual({ meta, ok: false });
   }
-  for (const bad of [{}, [], 'x', { on: true }, 0]) expect({ bad, ok: await enterMini(bad, w.app, MAIN_META) }).toEqual({ bad, ok: false });
+  for (const bad of [[], 'x', { on: true }, { anything: 1 }, 0]) {
+    expect({ bad, ok: await enterMini(bad, w.app, MAIN_META) }).toEqual({ bad, ok: false });
+    expect({ bad, ok: await api.enterMini(bad, w.app, MAIN_META) }).toEqual({ bad, ok: false });
+  }
   await settle();
   expect(w.log).toEqual([]);
   expect(w.store.get('miniMode')).toBeUndefined();
@@ -3443,6 +3455,9 @@ test('100 AC2: ⇧⌘M, the tray item, the tray click, ⌘0, Show Andon, or the 
     { name: '⌘0', leave: (app) => onMenu(SHOW_MAIN_ID, app), moved: true },
     { name: 'Show Andon', leave: (app) => onTray('show', app), moved: false },
     { name: 'showAndon', leave: (app) => api.showAndon(null, app, MINI_META), moved: true },
+    { name: 'showAndon, through the bridge ({})', leave: (app) => api.showAndon({}, app, MINI_META), moved: true }, // 103 AC3
+    { name: 'showAndon with {}', leave: (app) => showAndon({}, app, MINI_META), moved: true },
+    { name: 'showAndon with undefined', leave: (app) => showAndon(undefined, app, MINI_META), moved: true },
   ];
   for (const way of ways) {
     const w = await initMini();
@@ -3493,18 +3508,62 @@ test('100 AC2: from any other window, or with malformed params, the mini view me
   for (const meta of [MAIN_META, { window: 'widget' }, { window: 'settings' }, { window: 'about' }, {}, null, undefined, 'mini']) {
     expect(await openJob(job, w.app, meta)).toBe(false);
     expect(await showAndon(null, w.app, meta)).toBe(false);
+    expect({ meta, ok: await showAndon({}, w.app, meta) }).toEqual({ meta, ok: false }); // 103 AC3
+    expect({ meta, ok: await api.showAndon({}, w.app, meta) }).toEqual({ meta, ok: false });
     expect(await fitWidget({ height: 120 }, w.app, meta)).toBe(false);
   }
   for (const bad of [null, {}, { project: 'aaaaaaaaaaaa' }, { project: 'aaaaaaaaaaaa', job: 'nope' }, { project: 'factory', job: '092-x' }, { ...job, extra: 1 }, [job]]) {
     expect({ bad, ok: await openJob(bad, w.app, MINI_META) }).toEqual({ bad, ok: false });
   }
-  for (const bad of [{}, [], 'x', { anything: 1 }]) expect({ bad, ok: await showAndon(bad, w.app, MINI_META) }).toEqual({ bad, ok: false });
+  for (const bad of [[], 'x', { anything: 1 }, { on: true }]) {
+    expect({ bad, ok: await showAndon(bad, w.app, MINI_META) }).toEqual({ bad, ok: false });
+    expect({ bad, ok: await api.showAndon(bad, w.app, MINI_META) }).toEqual({ bad, ok: false });
+  }
   for (const bad of [null, {}, { height: 10 }, { height: 10000 }, { height: 120.5 }, { height: '120' }, { height: 120, width: 900 }]) {
     expect({ bad, ok: await fitWidget(bad, w.app, MINI_META) }).toEqual({ bad, ok: false });
   }
   expect(w.log).toEqual([]);
   expect(w.store.get('miniMode')).toBe(true);
   await onTray(QUIT_ID, w.app);
+});
+
+// ---- the Tiny JS bridge's no-param delivery (103) ----
+
+/** The three page methods that take no params. */
+type NoParamMethod = 'enterMini' | 'showAndon' | 'closeAbout';
+const noParamHandlers: Record<NoParamMethod, (params: unknown, app: MacApp, meta: unknown) => Promise<boolean>> = {
+  enterMini: api.enterMini,
+  showAndon: api.showAndon,
+  closeAbout: api.closeAbout,
+};
+
+/** A page's call as the Tiny JS bridge delivers it. Tiny JS v0.78.0's runtime/bridge.js calls a
+ *  backend handler as `fn(params ?? {}, app, meta)`, so a page that sends no params, or null, reaches
+ *  the handler with `{}`. Modeled here, not read from ~/.tinyjs, so the gate depends on nothing
+ *  outside the repo. Returns what the handler received and what it answered. */
+async function bridgeCall(method: NoParamMethod, sent: unknown, app: MacApp, meta: unknown): Promise<{ received: unknown; answer: boolean }> {
+  const received = sent ?? {};
+  return { received, answer: await noParamHandlers[method](received, app, meta) };
+}
+
+test('103 AC5: through the Tiny bridge rule (params ?? {}), a page\'s no-param enterMini, showAndon, and closeAbout reach the handler as {} and are answered', async () => {
+  for (const sent of [undefined, null]) {
+    const w = await initMini();
+    w.log.length = 0;
+    expect({ sent, call: await bridgeCall('enterMini', sent, w.app, MAIN_META) }).toEqual({ sent, call: { received: {}, answer: true } });
+    await settle();
+    expect(w.store.get('miniMode')).toBe(true);
+    expect(w.open.has('mini')).toBe(true);
+    expect({ sent, call: await bridgeCall('showAndon', sent, w.app, MINI_META) }).toEqual({ sent, call: { received: {}, answer: true } });
+    await settle();
+    expect(w.store.get('miniMode')).toBe(false);
+    expect(w.open.has('mini')).toBe(false);
+    w.open.add('about');
+    w.log.length = 0;
+    expect({ sent, call: await bridgeCall('closeAbout', sent, w.app, ABOUT_META) }).toEqual({ sent, call: { received: {}, answer: true } });
+    expect(w.log).toEqual([['about.close']]);
+    await onTray(QUIT_ID, w.app);
+  }
 });
 
 test('100 AC1: entering mini mode before the service answers does nothing', async () => {

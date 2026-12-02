@@ -505,8 +505,9 @@ async function rememberMini(app: MacApp): Promise<void> {
   if (!(await app.store.set(WIDGET_PLACES_KEY, next))) console.log('andon: could not save where the mini view is');
 }
 
-/** The main window's shrink button: answered only for the main window, with no params; enters mini
- *  mode (which does nothing until the service answers). False, with nothing done, for anything else. */
+/** The main window's shrink button: answered only for the main window, with no params (none, null,
+ *  or the Tiny bridge's `{}`: see `noParams`); enters mini mode (which does nothing until the service
+ *  answers). False, with nothing done, for anything else. */
 export async function enterMini(params: unknown, app: MacApp, meta: unknown): Promise<boolean> {
   if (!fromMainWindow(meta)) return false;
   if (!noParams(params)) return false;
@@ -528,7 +529,8 @@ export async function openJob(params: unknown, app: MacApp, meta: unknown): Prom
 }
 
 /** A double-click on the mini view's glass, or its expand button: answered only for the mini window,
- *  with no params; leaves mini mode and shows the main window, on this Space. False, with nothing
+ *  with no params (none, null, or the Tiny bridge's `{}`: see `noParams`); leaves mini mode and
+ *  shows the main window, on this Space. False, with nothing
  *  done, for anything else. */
 export async function showAndon(params: unknown, app: MacApp, meta: unknown): Promise<boolean> {
   if (!fromMiniWindow(meta)) return false;
@@ -1583,8 +1585,9 @@ export async function getAbout(meta: unknown): Promise<About | null> {
   return aboutAnswer(__ANDON_VERSION__);
 }
 
-/** Escape on the about view: close the About window, only for a call from it, with no params.
- *  True when it closed; false when refused (any other window, malformed meta, or params). */
+/** Escape on the about view: close the About window, only for a call from it, with no params (none,
+ *  null, or the Tiny bridge's `{}`: see `noParams`). True when it closed; false when refused (any
+ *  other window, malformed meta, or params with a key). */
 export async function closeAbout(params: unknown, app: MacApp, meta: unknown): Promise<boolean> {
   if (!fromAboutWindow(meta)) return false;
   if (!noParams(params)) return false;
