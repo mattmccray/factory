@@ -1,6 +1,7 @@
 # Andon's no-param calls work
 
-- Status: ready
+- Status: done
+- Job: 103-andon-mini-buttons (merged 33b0a56 via epic andon-tinyjs-mini, 2026-12-01)
 - Sources: epic `factory/epics/andon-tinyjs-mini.md`; job 100-andon-mini-mode (merged 2d1d70e);
   Matt's report on 2026-12-01 (the title-area shrink button, the mini view's expand button, its
   double-click, and About's Escape do nothing; a pill's click and the Window menu work); Tiny JS's

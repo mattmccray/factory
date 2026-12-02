@@ -1,6 +1,7 @@
 # A resizable mini view
 
-- Status: ready
+- Status: done
+- Job: 104-andon-mini-resize (merged db5fdae via epic andon-tinyjs-mini, 2026-12-01)
 - Sources: epic `factory/epics/andon-tinyjs-mini.md`; `factory/briefs/andon-mini-mode.md` (job
   100, which left resizing out); Matt's feedback on 2026-12-01 ("make it bigger and smaller and it
   would adjust"); `apps/andon-ui/src/MiniView.svelte`, `widget.ts`, `app.css` (`.dw*`);

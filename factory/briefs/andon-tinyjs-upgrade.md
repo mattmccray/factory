@@ -1,6 +1,7 @@
 # Andon on Tiny JS 0.78
 
-- Status: ready
+- Status: done
+- Job: 102-andon-tinyjs-upgrade (merged 90ad7ea via epic andon-tinyjs-mini, 2026-12-01)
 - Sources: epic `factory/epics/andon-tinyjs-mini.md`; the Tiny JS changelog, v0.69.0 to v0.78.0
   (https://tinyjs.app/changelog); `apps/andon/tinyjs.json`; `docs/decisions.md` decision 10
 - Date: 2026-12-01
