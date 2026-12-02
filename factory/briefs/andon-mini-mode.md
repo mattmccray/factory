@@ -1,6 +1,7 @@
 # Andon mini mode
 
-- Status: ready
+- Status: done
+- Job: 100-andon-mini-mode (merged 2d1d70e, 2026-12-01)
 - Sources: `factory/briefs/andon-desk-widget.md` (job 092-andon-desk-widget, merged 27d134a);
   `factory/briefs/andon-desk-widget-input.md` (a draft, deleted by this brief's commit: the
   desk widget's desktop level puts it under Finder's and WindowManager's input layers, and Tiny
