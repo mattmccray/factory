@@ -170,6 +170,17 @@ describe("backend.ts types the adapter with Tiny's vendored types, narrowed to M
     const cfg = readJson(join(repoDir, 'tsconfig.json'));
     expect(cfg.include).toEqual(['packages/*/src/**/*.ts', 'apps/*/src/**/*.ts', 'scripts/**/*.ts', 'factory/**/*.ts']);
   });
+
+  // 102: Tiny 0.78's tjs.d.ts pulls in `lib="dom"`, which breaks Bun-typed code elsewhere, so the
+  // Mac app is typechecked in a program of its own, and the root program leaves it out.
+  test('102: the root tsconfig excludes the Mac app, which its own tsconfig checks', () => {
+    const root = readJson(join(repoDir, 'tsconfig.json'));
+    expect(root.exclude).toContain('apps/andon');
+    const own = readJson(join(appDir, 'tsconfig.json'));
+    expect(own.extends).toBe('../../tsconfig.json');
+    expect(own.include).toEqual(['src/**/*.ts']);
+    expect(readJson(join(appDir, 'package.json')).scripts).toMatchObject({ check: 'tsc --noEmit -p .' });
+  });
 });
 
 test("065 AC3: the version fixed into the bundle is apps/andon/package.json's, not tinyjs.json's", async () => {
@@ -301,8 +312,8 @@ describe('071 AC6: the no-service page is a string from a runtime-neutral module
 describe('AC6: tinyjs.json', () => {
   const cfg = readJson(join(appDir, 'tinyjs.json'));
 
-  test('the Mac app pins Tiny JS 0.68.0, the version it was smoke-tested on, and nothing else moved', () => {
-    expect(cfg.minTinyjsVersion).toBe('0.68.0');
+  test('102 AC1: the Mac app pins Tiny JS 0.78.0, the version it ships on, and nothing else moved', () => {
+    expect(cfg.minTinyjsVersion).toBe('0.78.0');
     expect(cfg).toEqual({
       $schema: 'https://tinyjs.app/schema/tinyjs.schema.json',
       name: 'andon',
@@ -312,7 +323,7 @@ describe('AC6: tinyjs.json', () => {
       rememberWindows: true,
       id: 'dev.factory.andon',
       version: '0.1.0',
-      minTinyjsVersion: '0.68.0',
+      minTinyjsVersion: '0.78.0',
       icon: 'assets/icon.png',
       url: 'http://127.0.0.1:8766/?shell=mac',
       chrome: { frame: false, windowControls: true, windowControlsPos: { x: 18, y: 20 }, vibrancy: 'sidebar' },
