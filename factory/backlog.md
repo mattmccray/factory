@@ -9,3 +9,4 @@ One feature per line — what "done" looks like, not the history. Add lines with
 
 Lines are in dependency order. Fuzzy ones should go through `/factory explore` first.
 
+- [ ] The Andon Ribbon — a toggleable strip of job chips under the menu bar replaces mini mode, built to docs/design/ribbon/chosen/ribbon.html — epic: factory/epics/andon-ribbon.md

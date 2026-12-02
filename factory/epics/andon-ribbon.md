@@ -1,6 +1,6 @@
 # The Andon Ribbon
 
-- Status: draft
+- Status: ready
 - Sources: Matt's feedback on 2026-12-02 (he leaves mini mode on most of the time, but the
   floating panel always covers something or is the wrong size); the explore session that day and
   its prototypes, `docs/design/ribbon/` (the chosen design: `chosen/ribbon.html`);
