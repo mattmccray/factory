@@ -2,8 +2,9 @@
 // runtime-neutral logic (app.ts, autostart.ts, appmenu.ts) to Tiny's `app.tray`, `app.icon`,
 // `app.badge`, `app.notify`, `app.menu`, `app.store`, `app.push`, `app.shell`, `app.clipboard`,
 // `app.thumbnail` (the Open in apps' icons), `app.reload` (the no-service page: see noservice.ts), the
-// `app.win.open` and `app.windows` (the Settings, About, and mini windows), the `onTray`, `onMenu`, `onNavigate`, and
-// `onContextMenu` hooks, and the fourteen custom `api` methods, and to
+// `app.win.open` and `app.windows` (the Settings, About, and Ribbon windows), `app.screens` and
+// `app.foregroundScreen` (the Ribbon's display), the `onTray`, `onMenu`, `onNavigate`, `onSystem`, and
+// `onContextMenu` hooks, and the fifteen custom `api` methods, and to
 // txiki's `tjs.spawn`, `tjs.stat`, and `tjs.remove` (for curl: see curl.ts, for a project's
 // right-click menu: see projectmenu.ts, for a job's: see jobmenu.ts, for the T3 Code hand-off:
 // see handoff.ts, and for starting work in T3 Code: see startwork.ts). `bun run
@@ -18,25 +19,27 @@
 // Settings window, and `handOff` (see handoff.ts), which takes a project id, a job id, an action, and
 // a note, and answers only when the meta names the main window, and `jobMenu` (see jobmenu.ts),
 // which takes a project id and a job id and nothing else, and answers only when the meta names the
-// main window or the mini window, and `setViewState` (the main window's
+// main window or the Ribbon window, and `setViewState` (the main window's
 // page reporting its Needs Me, sidebar, and inspector booleans, answered only for the main window),
 // the About window's `getAbout` (see about.ts), which answers only when the meta names the
 // About window, and `startWork` (see startwork.ts), which takes a project id, an action, and a slug,
 // a free-text line's title, or an idea, and answers only when the meta names the main window, and
 // the About window's `closeAbout` (Escape), which takes no params and closes only the About window
 // when the meta names it, and `epicMenu` (see epicmenu.ts), which takes a project id and an epic
-// slug and nothing else, and answers only when the meta names the main window or the mini window,
-// the mini view's `openJob`, `showAndon`, and `fitWidget` (see widget.ts), which answer only when the
-// meta names the mini window, and the main window's `enterMini` (its shrink button), which takes no
-// params and answers only when the meta names the main window: tinyjs.json's `api` gate denies the
-// rest. Mini mode swaps two windows: entering it hides the main window (its page, frame, and state
-// kept as they are) and opens the mini window (appmenu.ts `miniWindow`); leaving it closes the mini
-// window and shows the main window. The mode is one remembered window state (`miniMode`), which the
-// Window menu's and the tray menu's Mini Mode items show, kept in step; for a pill's click, the Mac
-// app pushes the job to select to the main window's page (`event.openjob`, a request the page checks).
+// slug and nothing else, and answers only when the meta names the main window or the Ribbon window,
+// and the Ribbon page's `openJob`, `showAndon`, `fitRibbon`, `openThread`, and `openProject` (see
+// ribbon.ts), which answer only when the meta names the Ribbon window: tinyjs.json's `api` gate
+// denies the rest. The Ribbon (brief andon-ribbon-window) is one remembered toggle, independent of
+// the main window: turning it on opens the Ribbon window (appmenu.ts `ribbonWindow`) on one display,
+// turning it off closes it, and neither ever shows, hides, or moves the main window. The Window
+// menu's and the tray menu's Ribbon items show it, kept in step. For a pill's click the Mac app
+// pushes the job to select to the main window's page (`event.openjob`), and for a project's name the
+// project (`event.openproject`), each a request the page checks; the Ribbon page gets its settings
+// and the width it may use (`event.ribbon`). The `onSystem('screens')` hook follows displays
+// plugged, unplugged, and rearranged.
 /// <reference path="../types/tiny.d.ts" />
 /// <reference path="../types/tjs.d.ts" />
-import { QUIT_ID, SHOW_ID, trayNotice, withMiniMode } from './badge';
+import { QUIT_ID, SHOW_ID, trayNotice, withRibbon } from './badge';
 import type { TraySpec } from './badge';
 import { serviceUrl, DEFAULT_PORT, INSTALL_NOTICE, pageUrl, probeService, resolvePort, waitForService } from './autostart';
 import { curlArgv, responseFromCurl } from './curl';
@@ -51,23 +54,15 @@ import { noServicePage, windowLoad } from './noservice';
 import type { App } from './app';
 import { bringBackAction, oneAtATime, trayClickAction } from './trayclick';
 import {
-  MINI_BEHAVIOR,
-  MINI_MODE_ID,
-  MINI_MODE_KEY,
-  MINI_WINDOW_ID,
-  NO_PLACES,
   OPEN_JOB_EVENT,
-  WIDGET_MIN_HEIGHT,
-  WIDGET_MIN_WIDTH,
-  WIDGET_OPEN_HEIGHT,
-  WIDGET_PLACES_KEY,
-  WIDGET_WIDTH,
-  miniWindow,
-  widgetHeightCap,
-  rememberPlace,
+  OPEN_PROJECT_EVENT,
+  RIBBON_BEHAVIOR,
+  RIBBON_DISPLAY_KEY,
+  RIBBON_ID,
+  RIBBON_ON_KEY,
+  RIBBON_WINDOW_ID,
+  ribbonWindow,
   storedOn,
-  storedPlaces,
-  widgetPlacement,
   ABOUT_SIZE,
   ABOUT_TITLE,
   ABOUT_WINDOW_ID,
@@ -99,12 +94,48 @@ import {
   viewLabelUpdates,
   whatsNewPayload,
 } from './appmenu';
-import type { AboutWindowOptions, MiniWindowOptions, Point, SettingsWindowOptions, ViewState, WidgetPlaces, WidgetScreen } from './appmenu';
+import type { AboutWindowOptions, Point, RibbonWindowOptions, SettingsWindowOptions, ViewState } from './appmenu';
 import { aboutAnswer, fromAboutWindow, noParams } from './about';
-import { fitRequest, fromMiniWindow, openJobPayload, openJobRequest } from './widget';
+import {
+  RIBBON_EVENT,
+  fitRequest,
+  fromRibbonWindow,
+  hidesRibbon,
+  isRibbonItemId,
+  openJobPayload,
+  openJobRequest,
+  openProjectPayload,
+  openProjectRequest,
+  parseRibbonItemId,
+  ribbonDisplay,
+  ribbonMenuItems,
+  ribbonPlacement,
+  ribbonPush,
+  ribbonWidth,
+  storedDisplay,
+  usableScreen,
+} from './ribbon';
+import type { FitRequest, OpenJobRequest, RibbonScreen } from './ribbon';
 import type { About } from './about';
-import { DEFAULT_HANDOFF_MODE, T3_HANDOFF_KEY, fromSettingsWindow, settingChange, settingsSnapshot, storedMode, viewStateParams } from './settings';
-import type { HandoffMode, Settings } from './settings';
+import {
+  DEFAULT_HANDOFF_MODE,
+  DEFAULT_RIBBON_ALIGN,
+  DEFAULT_RIBBON_EDGE,
+  DEFAULT_RIBBON_STYLE,
+  RIBBON_ALIGN_KEY,
+  RIBBON_EDGE_KEY,
+  RIBBON_STYLE_KEY,
+  T3_HANDOFF_KEY,
+  fromSettingsWindow,
+  settingChange,
+  settingsSnapshot,
+  storedMode,
+  storedRibbonAlign,
+  storedRibbonEdge,
+  storedRibbonStyle,
+  viewStateParams,
+} from './settings';
+import type { HandoffMode, RibbonLook, SettingChange, Settings } from './settings';
 import { draftFailureText, draftLink, draftTarget, fromMainWindow, handoffRequest, machineLabel, sendArgv, sendFailureText } from './handoff';
 import type { HandoffOutcome } from './handoff';
 import { backlogPath, needsBacklog, startArgv, startShape, startWorkFrom } from './startwork';
@@ -123,7 +154,7 @@ import type { AppRepository } from './state';
  *  placement of About and Settings (the main window's frame and screen: `placeOnMain`) read. */
 export type MacWinState = Pick<TinyWinState, 'minimized' | 'fullscreen' | 'allSpaces' | 'visible' | 'focused' | 'x' | 'y' | 'width' | 'height' | 'outer' | 'screen' | 'local' | 'screenId'>;
 /** The window ops the adapter calls. `getState` resolves null when there is no state to give. */
-export type MacWindow = Pick<TinyWindowHandle, 'show' | 'restore' | 'setAllSpaces' | 'eval' | 'minimize' | 'zoom' | 'setResizable' | 'setSize' | 'setMinSize' | 'close' | 'hide' | 'setLevel' | 'setClickThrough' | 'push'> & {
+export type MacWindow = Pick<TinyWindowHandle, 'show' | 'restore' | 'setAllSpaces' | 'eval' | 'minimize' | 'zoom' | 'setResizable' | 'setSize' | 'setPosition' | 'setMinSize' | 'close' | 'hide' | 'setLevel' | 'setClickThrough' | 'push'> & {
   getState(): Promise<MacWinState | null>;
 };
 /** The backend `app` object Tiny passes to `init` and the hooks, narrowed to what the Mac app uses.
@@ -138,9 +169,13 @@ export type MacApp = Pick<TinyApp, 'icon' | 'badge' | 'notify' | 'setHideOnClose
     clipboard: Pick<TinyApp['clipboard'], 'write'>;
     win: Pick<TinyApp['win'], 'open'>;
     window(id: string): MacWindow;
-    /** Every display (the mini view's placement): the fields `widgetPlacement` reads, plus the session id a window state names. */
-    screens(): Promise<Array<WidgetScreen & Pick<TinyScreen, 'id'>>>;
+    /** Every display (the Ribbon's): the fields ribbon.ts reads, plus the session id. */
+    screens(): Promise<MacScreen[]>;
+    /** The display of the focused window of any app (the Ribbon's display when it is turned on), or null. */
+    foregroundScreen(): Promise<MacScreen | null>;
   };
+/** A display, as the Ribbon reads it (ribbon.ts `RibbonScreen`), plus Tiny's session id. */
+export type MacScreen = RibbonScreen & Pick<TinyScreen, 'id'>;
 /** The fields of a navigation event `onNavigate` reads. */
 export type MacNavEvent = Pick<TinyNavEvent, 'window' | 'kind' | 'isMainFrame'>;
 /** What the adapter hands `app.tray.set`. */
@@ -153,10 +188,10 @@ type TinyAppIsMacApp = Holds<TinyApp extends MacApp ? true : false>;
 type SettingsOptionsOpen = Holds<SettingsWindowOptions extends TinyOpenWindowOptions ? true : false>;
 /** Compile-time proof that the About window's options are options Tiny's `win.open` takes. */
 type AboutOptionsOpen = Holds<AboutWindowOptions extends TinyOpenWindowOptions ? true : false>;
-/** Compile-time proof that the mini window's options are options Tiny's `win.open` takes. */
-type MiniOptionsOpen = Holds<MiniWindowOptions extends TinyOpenWindowOptions ? true : false>;
-/** Compile-time proof that Tiny's screens are the screens the mini view's placement reads. */
-type ScreensAreWidgetScreens = Holds<TinyScreen extends WidgetScreen ? true : false>;
+/** Compile-time proof that the Ribbon window's options are options Tiny's `win.open` takes. */
+type RibbonOptionsOpen = Holds<RibbonWindowOptions extends TinyOpenWindowOptions ? true : false>;
+/** Compile-time proof that Tiny's screens are the screens the Ribbon's placement reads. */
+type ScreensAreRibbonScreens = Holds<TinyScreen extends MacScreen ? true : false>;
 
 // Fixed at build time by build.ts (`Bun.build` `define`): the repo the lantern images are read from.
 declare const __ANDON_REPO__: string;
@@ -181,11 +216,11 @@ export function setDock(app: MacApp, repo: string, look: DockLook): void {
   if (!app.icon(dockIcon(repo, look))) console.log(`andon: could not set the ${look} Dock icon`);
 }
 
-/** Sets the tray: the spec, with its menu showing whether Andon is in mini mode, and the lantern. The
- *  last one set is kept, so entering or leaving mini mode can set it again with the new checkmark. */
+/** Sets the tray: the spec, with its menu showing whether the Ribbon is on, and the lantern. The
+ *  last one set is kept, so turning the Ribbon on or off can set it again with the new checkmark. */
 export const setTray = (app: MacApp, repo: string, spec: TraySpec, running: boolean): void => {
   lastTray = { repo, spec, running };
-  app.tray.set({ ...withMiniMode(spec, miniMode), icon: trayIcon(repo, running), template: true });
+  app.tray.set({ ...withRibbon(spec, ribbonOn), icon: trayIcon(repo, running), template: true });
 };
 
 /** No board to show (the service hasn't answered yet, or isn't installed): the idle look, no badge, and the notice. */
@@ -260,9 +295,13 @@ let serviceHttp: Http | null = null;
 let statusBarHidden = false;
 let mergedHidden = false;
 let view: ViewState = { ...DEFAULT_VIEW };
-/** Andon is in mini mode: read at init with the two choices, and changed only through enterMini and leaveMini. */
-let miniMode = false;
-/** The last tray set (setTray), so entering or leaving mini mode can check its item in the tray menu. */
+/** The Ribbon is on: read at init with the two choices, and changed only through setRibbon. */
+let ribbonOn = false;
+/** The Ribbon's style, alignment, and edge: read at init, changed only through setRibbonLook. */
+let look: RibbonLook = { ribbonStyle: DEFAULT_RIBBON_STYLE, ribbonAlign: DEFAULT_RIBBON_ALIGN, ribbonEdge: DEFAULT_RIBBON_EDGE };
+/** The uid of the display the Ribbon belongs on (stored); null until one is chosen. */
+let ribbonUid: string | null = null;
+/** The last tray set (setTray), so turning the Ribbon on or off can check its item in the tray menu. */
 let lastTray: { repo: string; spec: TraySpec; running: boolean } | null = null;
 /** Settles once init has read the stored choices and set the menu bar. */
 let statusBarRead: Promise<void> = Promise.resolve();
@@ -277,28 +316,37 @@ async function readHidden(app: MacApp, key: string, what: string): Promise<boole
   }
 }
 
-/** The stored mini mode: exactly `true` is on; a store that fails reads as off (the full app). */
-async function readMiniMode(app: MacApp): Promise<boolean> {
+/** A stored value, or undefined when the store fails (logged): the caller's default applies. */
+async function readStored(app: MacApp, key: string, what: string): Promise<unknown> {
   try {
-    return storedOn(await app.store.get(MINI_MODE_KEY));
+    return await app.store.get(key);
   } catch (err) {
-    console.log(`andon: could not read whether Andon was in mini mode (${String(err)}); opening the full app`);
-    return false;
+    console.log(`andon: could not read the ${what} (${String(err)}); using the default`);
+    return undefined;
   }
 }
 
 async function readStatusBar(app: MacApp, mine: number): Promise<void> {
-  const [bar, merged, mini] = await Promise.all([readHidden(app, STATUS_BAR_KEY, 'status bar'), readHidden(app, MERGED_KEY, 'Merged column'), readMiniMode(app)]);
+  const [bar, merged, on, style, align, edge, display] = await Promise.all([
+    readHidden(app, STATUS_BAR_KEY, 'status bar'),
+    readHidden(app, MERGED_KEY, 'Merged column'),
+    readStored(app, RIBBON_ON_KEY, 'Ribbon choice'),
+    readStored(app, RIBBON_STYLE_KEY, 'Ribbon style'),
+    readStored(app, RIBBON_ALIGN_KEY, 'Ribbon alignment'),
+    readStored(app, RIBBON_EDGE_KEY, 'Ribbon edge'),
+    readStored(app, RIBBON_DISPLAY_KEY, 'Ribbon display'),
+  ]);
   statusBarHidden = bar;
   mergedHidden = merged;
-  // A launch in mini mode: hide the full app now; the mini view opens once the service answers.
-  const launchMini = mini && mine === lifecycle && !quitting;
-  miniMode = launchMini;
-  app.menu.set(appMenu({ statusBarHidden, mergedHidden, miniMode, view }));
-  if (!launchMini) return;
+  look = { ribbonStyle: storedRibbonStyle(style), ribbonAlign: storedRibbonAlign(align), ribbonEdge: storedRibbonEdge(edge) };
+  ribbonUid = storedDisplay(display);
+  // A launch with the Ribbon on: its window opens once the service answers. The old mini mode's
+  // stored value is never read: the main window opens as it always does.
+  ribbonOn = storedOn(on) && mine === lifecycle && !quitting;
+  app.menu.set(appMenu({ statusBarHidden, mergedHidden, ribbon: ribbonOn, view }));
+  if (!ribbonOn) return;
   if (lastTray !== null) setTray(app, lastTray.repo, lastTray.spec, lastTray.running); // check its tray item
-  hideMain(app);
-  void syncMini(app);
+  void syncRibbon(app);
 }
 
 const pushStatusBar = (app: MacApp): void => app.push(STATUS_BAR_EVENT, statusBarPayload(statusBarHidden));
@@ -338,233 +386,330 @@ async function toggleMerged(app: MacApp): Promise<void> {
   return setMerged(app, !mergedHidden);
 }
 
-// ---- mini mode ----
-// One remembered window state, on or off (`miniMode`), entered from the Window menu (⇧⌘M), the tray
-// menu, or the main window's shrink button (`enterMini`), and left from those menu items, the tray
-// icon's click, Window → Andon (⌘0), or the mini view itself (`showAndon`, `openJob`). Entering hides
-// the main window (never a resize or a move: its page stays loaded, so its frame, selection, panes,
-// and scroll are kept) and opens the mini window; leaving remembers where the mini window sits,
-// closes it, and shows the main window. The full app and the mini window are never both shown. The
-// mini window opens only once the service answers (its page is the service's); entering before then
-// does nothing. Every path that shows the main window leaves mini mode first. Where the mini view
-// sits, and how wide it is, is remembered per display (appmenu.ts `widgetPlacement`): read when it
-// opens, and written each time its page reports a fit that changed it (after a drag or a resize,
-// too) and when it closes. Its width is the page's to report (240–640, from Tiny's native edge
-// grips), and its height the page's content, capped by its display (appmenu.ts `widgetHeightCap`).
+// ---- the Ribbon (brief andon-ribbon-window) ----
+// One remembered toggle, on or off (`ribbonOn`), from the Window menu (⇧⌘R), the tray menu, and the
+// Ribbon menu's Turn Off Ribbon, and independent of the main window: turning it on or off never
+// shows, hides, moves, or resizes the main window. On opens the Ribbon window (once the service
+// answers: its page is the service's) on its display, hidden until its page asks for a size
+// (`fitRibbon`); off closes it. The display is the one with the frontmost window when the Ribbon is
+// turned on (`foregroundScreen()`), remembered by uid; while it is disconnected the Ribbon is on the
+// main display, and it goes back when it reconnects (`onSystem('screens')`). Its style, alignment,
+// and edge are remembered settings (settings.ts), set from the Settings window or the Ribbon menu;
+// each change, and each display change, pushes the page its settings and allowed width
+// (`event.ribbon`) and re-places the window. The window is placed from its display's visible frame
+// on every resize (ribbon.ts `ribbonPlacement`), so its pinned side or its midpoint stays put.
 
-/** The service has answered in this lifecycle: the mini page can load. */
+/** The service has answered in this lifecycle: the Ribbon page can load. */
 let serviceUp = false;
-/** Where the mini view sits on each display; null until read from the store. */
-let places: WidgetPlaces | null = null;
-/** Every open or close runs after the last one, so a quick enter-leave-enter never opens two windows. */
-let miniQueue: Promise<void> = Promise.resolve();
-/** This lifecycle opened the mini window and hasn't closed it. */
-let miniShown = false;
+/** Every open or close runs after the last one, so a quick on-off-on never opens two windows. */
+let ribbonQueue: Promise<void> = Promise.resolve();
+/** This lifecycle opened the Ribbon window and hasn't closed it. */
+let ribbonShown = false;
+/** The size the Ribbon window is shown at; null while it is hidden (or not open). */
+let ribbonSize: FitRequest | null = null;
+/** The displays, as last read; null until the first read. */
+let screens: MacScreen[] | null = null;
+/** The width the page is told when no display can be read. */
+export const RIBBON_FALLBACK_WIDTH = 1024;
 
-/** Hides the main window alone (never the app, never a resize or move). */
-function hideMain(app: MacApp): void {
+/** The displays now, read again (and kept); none when Tiny can't say. */
+async function readScreens(app: MacApp): Promise<MacScreen[]> {
   try {
-    app.window('main').hide({ app: false });
+    screens = await app.screens();
   } catch (err) {
-    console.log(`andon: could not hide the main window (${String(err)})`);
+    console.log(`andon: could not list the displays (${String(err)})`);
+    screens = screens ?? [];
   }
+  return screens;
 }
 
-/** The Window menu's checkmark, the tray menu's, and the store, for a new mode. */
-function markMiniMode(app: MacApp, on: boolean): Promise<boolean> {
-  miniMode = on;
-  const saved = app.store.set(MINI_MODE_KEY, on);
-  app.menu.update(MINI_MODE_ID, { checked: on });
-  if (lastTray !== null) setTray(app, lastTray.repo, lastTray.spec, lastTray.running);
-  return saved;
-}
+/** The displays as last read, or read now the first time. */
+const knownScreens = async (app: MacApp): Promise<MacScreen[]> => screens ?? (await readScreens(app));
 
-/** Enter mini mode: hide the main window, then open the mini window. Already in it, quitting, or the
- *  service not answering yet: nothing happens. */
-async function enterMiniMode(app: MacApp): Promise<void> {
-  await statusBarRead;
-  if (miniMode || !serviceUp || quitting) return;
-  const saved = markMiniMode(app, true);
-  hideMain(app);
-  await syncMini(app);
-  if (!(await saved)) console.log('andon: could not save mini mode');
-}
+/** The display the Ribbon is on now: the stored one while connected, else the main display. */
+const ribbonScreen = (list: readonly MacScreen[]): MacScreen | null => ribbonDisplay(list, ribbonUid);
 
-/** Leave mini mode: remember where the mini window sits and close it. The caller shows the main
- *  window after (showMain, bringBackMain). Not in mini mode: nothing happens. */
-async function leaveMiniMode(app: MacApp): Promise<void> {
-  await statusBarRead; // a launch in mini mode is known only once the stored mode is read
-  if (!miniMode) return;
-  const saved = markMiniMode(app, false);
-  await syncMini(app);
-  if (!(await saved)) console.log('andon: could not save mini mode');
-}
-
-/** The Mini Mode item: enter mini mode, or leave it and show the full app. */
-async function toggleMini(app: MacApp): Promise<void> {
-  await statusBarRead;
-  if (miniMode) return showMain(app);
-  return enterMiniMode(app);
-}
-
-/** Opens or closes the mini window to match the mode (open only once the service answers), after any open or close still running. */
-function syncMini(app: MacApp): Promise<void> {
-  miniQueue = miniQueue.then(() => applyMini(app)).catch((err: unknown) => console.log(`andon: the mini window failed (${String(err)})`));
-  return miniQueue;
-}
-
-async function miniOpen(app: MacApp): Promise<boolean> {
+/** Puts the Ribbon on the display with the frontmost window and stores its uid. No display to say
+ *  (or a failure): the stored one, if any, stays. */
+async function takeForeground(app: MacApp): Promise<void> {
+  let s: MacScreen | null;
   try {
-    return (await app.windows()).includes(MINI_WINDOW_ID);
+    s = await app.foregroundScreen();
+  } catch (err) {
+    console.log(`andon: could not find the frontmost display (${String(err)})`);
+    return;
+  }
+  if (s === null || s.uid === '') return;
+  await storeDisplay(app, s.uid);
+}
+
+async function storeDisplay(app: MacApp, uid: string): Promise<void> {
+  ribbonUid = uid;
+  if (!(await app.store.set(RIBBON_DISPLAY_KEY, uid))) console.log('andon: could not save the Ribbon display');
+}
+
+/** The one path for turning the Ribbon on or off: the state, the store, the Window menu's and the
+ *  tray menu's checkmarks, the display (the frontmost one, when turned on), and the window. Setting
+ *  the value it already holds changes nothing. The main window is never touched. */
+async function setRibbon(app: MacApp, on: boolean): Promise<void> {
+  await statusBarRead;
+  if (on === ribbonOn || quitting) return;
+  ribbonOn = on;
+  const saved = app.store.set(RIBBON_ON_KEY, on);
+  app.menu.update(RIBBON_ID, { checked: on });
+  if (lastTray !== null) setTray(app, lastTray.repo, lastTray.spec, lastTray.running);
+  if (on) await takeForeground(app);
+  await syncRibbon(app);
+  if (!(await saved)) console.log('andon: could not save the Ribbon choice');
+}
+
+/** The Ribbon item (Window menu, tray menu): turn the Ribbon on, or off. */
+async function toggleRibbon(app: MacApp): Promise<void> {
+  await statusBarRead;
+  return setRibbon(app, !ribbonOn);
+}
+
+/** Opens or closes the Ribbon window to match the toggle (open only once the service answers), after any open or close still running. */
+function syncRibbon(app: MacApp): Promise<void> {
+  ribbonQueue = ribbonQueue.then(() => applyRibbon(app)).catch((err: unknown) => console.log(`andon: the Ribbon window failed (${String(err)})`));
+  return ribbonQueue;
+}
+
+async function windowOpen(app: MacApp, id: string): Promise<boolean> {
+  try {
+    return (await app.windows()).includes(id);
   } catch (err) {
     console.log(`andon: could not list the windows (${String(err)})`);
     return false;
   }
 }
 
-async function applyMini(app: MacApp): Promise<void> {
-  const want = miniMode && serviceUp && !quitting;
-  if (want === miniShown) return;
-  if (want) await openMini(app);
-  else await closeMini(app);
+async function applyRibbon(app: MacApp): Promise<void> {
+  const want = ribbonOn && serviceUp && !quitting;
+  if (want === ribbonShown) return;
+  if (want) await openRibbon(app);
+  else closeRibbon(app);
 }
 
-/** The displays, or none when Tiny can't say (the mini view then opens where Tiny puts it). */
-async function readScreens(app: MacApp): Promise<Array<WidgetScreen & { id: number }>> {
-  try {
-    return await app.screens();
-  } catch (err) {
-    console.log(`andon: could not list the displays (${String(err)})`);
-    return [];
+/** The width the page may use now: its display's visible width less the side margins. */
+const allowedWidth = (screen: MacScreen | null): number => (screen === null ? RIBBON_FALLBACK_WIDTH : ribbonWidth(screen));
+
+/** Opens the Ribbon window, hidden, on its page with the settings and the allowed width in the query
+ *  (a launch with the Ribbon on and no display stored takes the frontmost one first), then sets it to
+ *  the floating level, on every Space, and not click-through. An earlier lifecycle's window still
+ *  open is kept, and told the settings. */
+async function openRibbon(app: MacApp): Promise<void> {
+  ribbonShown = true;
+  ribbonSize = null;
+  if (ribbonUid === null) await takeForeground(app);
+  const screen = ribbonScreen(await readScreens(app));
+  const width = allowedWidth(screen);
+  if (await windowOpen(app, RIBBON_WINDOW_ID)) {
+    app.push(RIBBON_EVENT, ribbonPush(look, width));
+    return;
   }
+  app.win.open(RIBBON_WINDOW_ID, ribbonWindow(servicePort, { style: look.ribbonStyle, align: look.ribbonAlign, edge: look.ribbonEdge, width }));
+  const win = app.window(RIBBON_WINDOW_ID);
+  win.setLevel(RIBBON_BEHAVIOR.level);
+  win.setAllSpaces(RIBBON_BEHAVIOR.allSpaces);
+  win.setClickThrough(RIBBON_BEHAVIOR.clickThrough);
 }
 
-async function readPlaces(app: MacApp): Promise<WidgetPlaces> {
-  if (places !== null) return places;
-  try {
-    places = storedPlaces(await app.store.get(WIDGET_PLACES_KEY));
-  } catch (err) {
-    console.log(`andon: could not read where the mini view was (${String(err)})`);
-    places = { ...NO_PLACES };
+function closeRibbon(app: MacApp): void {
+  ribbonShown = false;
+  ribbonSize = null;
+  app.window(RIBBON_WINDOW_ID).close();
+}
+
+/** Sets the shown Ribbon window's position for its size on its display. Hidden, or no display: nothing. */
+function placeRibbon(app: MacApp, screen: MacScreen | null): void {
+  if (!ribbonShown || ribbonSize === null || screen === null) return;
+  const at = ribbonPlacement(screen, look.ribbonEdge, look.ribbonAlign, ribbonSize);
+  app.window(RIBBON_WINDOW_ID).setPosition(at.x, at.y);
+}
+
+/** After a settings or display change: push the page its settings and allowed width (every window
+ *  hears it: the Settings window keeps its choices in step), then re-place the window. */
+async function relayout(app: MacApp): Promise<void> {
+  const screen = ribbonScreen(await knownScreens(app));
+  app.push(RIBBON_EVENT, ribbonPush(look, allowedWidth(screen)));
+  placeRibbon(app, screen);
+}
+
+/** The one path for a Ribbon style, alignment, or edge change (the Settings window or the Ribbon
+ *  menu): the state, the store, the push, and the window's place. The value it already holds changes nothing. */
+async function setRibbonLook(app: MacApp, change: Extract<SettingChange, { key: 'ribbonStyle' | 'ribbonAlign' | 'ribbonEdge' }>): Promise<void> {
+  await statusBarRead;
+  if (look[change.key] === change.value) return;
+  switch (change.key) {
+    case 'ribbonStyle':
+      look = { ...look, ribbonStyle: change.value };
+      break;
+    case 'ribbonAlign':
+      look = { ...look, ribbonAlign: change.value };
+      break;
+    case 'ribbonEdge':
+      look = { ...look, ribbonEdge: change.value };
+      break;
   }
-  return places;
+  const saved = app.store.set(change.key, change.value);
+  await relayout(app);
+  if (!(await saved)) console.log(`andon: could not save the ${change.key} choice`);
 }
 
-/** The uid of the display the main window is on (by its state's `screenId`), or null when it can't be said. */
-async function mainDisplay(app: MacApp, screens: ReadonlyArray<WidgetScreen & { id: number }>): Promise<string | null> {
+/** Move to display: a connected display's uid becomes the Ribbon's (stored), and it moves there. */
+async function moveRibbon(app: MacApp, uid: string): Promise<void> {
+  await statusBarRead;
+  const list = await readScreens(app);
+  if (!list.some((s) => usableScreen(s) && s.uid === uid)) return;
+  await storeDisplay(app, uid);
+  await relayout(app);
+}
+
+/**
+ * The Ribbon page asks for its window's size: answered only for the Ribbon window (while it is
+ * open) and only for a whole width and height (`fitRequest`). `{ width: 0, height: 0 }` hides the
+ * window; any other size sets it, places it for that size on its display (`ribbonPlacement`), and
+ * shows it without taking focus. False, with nothing done, for anything else.
+ */
+export async function fitRibbon(params: unknown, app: MacApp, meta: unknown): Promise<boolean> {
+  if (!fromRibbonWindow(meta)) return false;
+  const req = fitRequest(params);
+  if (req === null || !ribbonShown) return false;
+  const win = app.window(RIBBON_WINDOW_ID);
+  if (hidesRibbon(req)) {
+    ribbonSize = null;
+    win.hide({ app: false });
+    return true;
+  }
+  const screen = ribbonScreen(await knownScreens(app));
+  ribbonSize = req;
+  win.setSize(req.width, req.height);
+  placeRibbon(app, screen);
+  win.show({ activate: false });
+  return true;
+}
+
+/** The main window, for anything on the Ribbon that shows it: restored when minimized (as
+ *  `bringBackAction` says), then shown, which opens it when closed or hidden and brings it forward
+ *  when shown. Never hidden, moved, or resized. */
+async function bringForwardMain(app: MacApp): Promise<void> {
+  const main = app.window('main');
   let state: MacWinState | null;
   try {
-    state = await app.window('main').getState();
+    state = await main.getState();
   } catch (err) {
-    console.log(`andon: main window state unavailable (${String(err)}); placing the mini view on the main display`);
-    return null;
+    console.log(`andon: window state unavailable (${String(err)}); showing the window as is`);
+    state = null;
   }
-  if (state === null) return null;
-  const { screenId } = state;
-  return screens.find((x) => x.id === screenId)?.uid ?? null;
-}
-
-/** Opens the mini window where it was left on its display, at the width remembered there (or, the
- *  first time, 332 points wide in the top-right corner of the main window's display), then sets it to
- *  the floating level, on every Space, not click-through, and no narrower than 240 points. */
-async function openMini(app: MacApp): Promise<void> {
-  miniShown = true;
-  if (await miniOpen(app)) return; // already up (an earlier lifecycle's): leave it where it is
-  const [screens, saved] = await Promise.all([readScreens(app), readPlaces(app)]);
-  const home = await mainDisplay(app, screens);
-  const at = widgetPlacement(screens, saved, WIDGET_OPEN_HEIGHT, home);
-  app.win.open(MINI_WINDOW_ID, miniWindow(servicePort, at === null ? null : { x: at.x, y: at.y }, at?.width ?? WIDGET_WIDTH));
-  const win = app.window(MINI_WINDOW_ID);
-  win.setLevel(MINI_BEHAVIOR.level);
-  win.setAllSpaces(MINI_BEHAVIOR.allSpaces);
-  win.setClickThrough(MINI_BEHAVIOR.clickThrough);
-  win.setMinSize(WIDGET_MIN_WIDTH, WIDGET_MIN_HEIGHT);
-}
-
-/** Remembers where the mini window sits now, and its width, then closes it. */
-async function closeMini(app: MacApp): Promise<void> {
-  miniShown = false;
-  await rememberMini(app);
-  app.window(MINI_WINDOW_ID).close();
-}
-
-/** The mini window's state, or null when there is none to give (or it can't be read). */
-async function miniState(app: MacApp): Promise<MacWinState | null> {
+  const action = bringBackAction(state);
   try {
-    return await app.window(MINI_WINDOW_ID).getState();
+    if (action.restore) main.restore();
+    main.show(); // opens a hidden (closed) window; brings a shown one forward
   } catch (err) {
-    console.log(`andon: mini window state unavailable (${String(err)})`);
-    return null;
+    console.log(`andon: could not bring the main window forward (${String(err)})`);
   }
 }
 
-/** Writes where the mini window sits now, on its display (by uid), with its width (`width`, the one
- *  just set, else the state's), to the store, when that changed anything. No state, or a display
- *  that isn't listed: nothing is written. */
-async function rememberMini(app: MacApp, known: { state: MacWinState | null; width: number } | null = null): Promise<void> {
-  const state = known === null ? await miniState(app) : known.state;
-  if (state === null) return;
-  const { screenId, local } = state;
-  const [screens, saved] = await Promise.all([readScreens(app), readPlaces(app)]);
-  const screen = screens.find((x) => x.id === screenId);
-  if (screen === undefined) return;
-  const next = rememberPlace(saved, screen.uid, local, known?.width ?? state.width);
-  const was = Object.hasOwn(saved.spots, screen.uid) ? saved.spots[screen.uid] : undefined;
-  const now = next.spots[screen.uid];
-  if (next === saved || (saved.last === screen.uid && was !== undefined && now !== undefined && was.x === now.x && was.y === now.y && was.width === now.width)) return; // nothing moved or resized
-  places = next;
-  if (!(await app.store.set(WIDGET_PLACES_KEY, next))) console.log('andon: could not save where the mini view is');
+/** The main window on a job: shown, then asked to select it. */
+async function showJob(app: MacApp, req: OpenJobRequest): Promise<void> {
+  await bringForwardMain(app);
+  app.window('main').push(OPEN_JOB_EVENT, openJobPayload(req));
 }
 
-/** The main window's shrink button: answered only for the main window, with no params (none, null,
- *  or the Tiny bridge's `{}`: see `noParams`); enters mini mode (which does nothing until the service
- *  answers). False, with nothing done, for anything else. */
-export async function enterMini(params: unknown, app: MacApp, meta: unknown): Promise<boolean> {
-  if (!fromMainWindow(meta)) return false;
-  if (!noParams(params)) return false;
-  await enterMiniMode(app);
-  return true;
-}
-
-/** A pill's click on the mini view: answered only for the mini window and only for exactly a
- *  well-formed project id and job id. Leaves mini mode and shows the main window in front, on this
- *  Space (as the tray click does), then asks its page to select the job. False, with nothing done,
- *  for anything else. */
+/** A pill's click on the Ribbon: answered only for the Ribbon window and only for exactly a
+ *  well-formed project id and job id. Shows the main window, then asks its page to select the job.
+ *  False, with nothing done, for anything else. */
 export async function openJob(params: unknown, app: MacApp, meta: unknown): Promise<boolean> {
-  if (!fromMiniWindow(meta)) return false;
+  if (!fromRibbonWindow(meta)) return false;
   const req = openJobRequest(params);
   if (req === null) return false;
-  await showMain(app);
-  app.window('main').push(OPEN_JOB_EVENT, openJobPayload(req));
+  await showJob(app, req);
   return true;
 }
 
-/** A double-click on the mini view's glass, or its expand button: answered only for the mini window,
- *  with no params (none, null, or the Tiny bridge's `{}`: see `noParams`); leaves mini mode and
- *  shows the main window, on this Space. False, with nothing
- *  done, for anything else. */
+/** A double-click on the Ribbon's empty glass: answered only for the Ribbon window, with no params
+ *  (none, null, or the Tiny bridge's `{}`: see `noParams`); shows the main window. False, with
+ *  nothing done, for anything else. */
 export async function showAndon(params: unknown, app: MacApp, meta: unknown): Promise<boolean> {
-  if (!fromMiniWindow(meta)) return false;
+  if (!fromRibbonWindow(meta)) return false;
   if (!noParams(params)) return false;
-  await showMain(app);
+  await bringForwardMain(app);
   return true;
 }
 
-/** The mini page reports its own width and its content's natural height: answered only for the mini
- *  window and only for a whole width within 240–640 and a whole height within the mini view's bounds.
- *  Sets the window to exactly that width and that height capped by its display (`widgetHeightCap`),
- *  top-left anchored, so a drag past the bounds or one that changed the height settles back; then
- *  remembers where the window sits and its width (the page reports after a drag, too). False for
- *  anything else. */
-export async function fitWidget(params: unknown, app: MacApp, meta: unknown): Promise<boolean> {
-  if (!fromMiniWindow(meta)) return false;
-  const req = fitRequest(params);
+/** A project's name on the Ribbon: answered only for the Ribbon window and only for exactly a
+ *  well-formed project id. Shows the main window, then asks its page to select the project
+ *  (`event.openproject`). False, with nothing done, for anything else. */
+export async function openProject(params: unknown, app: MacApp, meta: unknown): Promise<boolean> {
+  if (!fromRibbonWindow(meta)) return false;
+  const req = openProjectRequest(params);
   if (req === null) return false;
-  const state = await miniState(app);
-  const screen = state === null ? undefined : (await readScreens(app)).find((x) => x.id === state.screenId);
-  app.window(MINI_WINDOW_ID).setSize(req.width, Math.min(req.height, widgetHeightCap(screen?.visible ?? null)));
-  await rememberMini(app, { state, width: req.width });
+  await bringForwardMain(app);
+  app.window('main').push(OPEN_PROJECT_EVENT, openProjectPayload(req));
   return true;
+}
+
+/**
+ * A needs-you chip's click: answered only for the Ribbon window and only for exactly a well-formed
+ * project id and job id. The job's T3 Code thread is found as the job menu's Open in T3 Code finds
+ * it (a listed project, `t3` found, the job on the board the service serves, its `session`
+ * checked: `jobSession`, `threadLink`) and opened, leaving the main window alone. With no linked
+ * thread (or a link that doesn't open), it does what `openJob` does. False, with nothing done, for
+ * anything else.
+ */
+export async function openThread(params: unknown, app: MacApp, meta: unknown, host: JobMenuHost = hostJobMenu): Promise<boolean> {
+  if (!fromRibbonWindow(meta)) return false;
+  const req = openJobRequest(params);
+  if (req === null) return false;
+  const link = isListedProject(host.projects(), req.project) && (await host.findT3().catch(() => null)) !== null ? await freshLink(host, req.project, req.job) : null;
+  if (link !== null && 'link' in link) {
+    try {
+      if ((await app.shell.open(link.link)) === true) return true;
+      console.log(`andon: T3 Code did not open the thread of ${req.job}; showing it in Andon`);
+    } catch (err) {
+      console.log(`andon: could not open the thread of ${req.job} (${errorReason(err)}); showing it in Andon`);
+    }
+  }
+  await showJob(app, req);
+  return true;
+}
+
+/** Arms the Ribbon menu (the Ribbon window's right-click on empty glass), unless a newer menu ask came in. */
+async function setRibbonMenu(app: MacApp, seq: number): Promise<void> {
+  await statusBarRead;
+  const list = await knownScreens(app);
+  if (seq !== menuSeq) return;
+  app.menu.setContext(ribbonMenuItems(look, list, ribbonScreen(list)?.uid ?? null));
+}
+
+/** A clicked Ribbon menu item: Show Andon, a style, alignment, or edge, a display, or Turn Off
+ *  Ribbon. An id that resolves to nothing does nothing. */
+export async function runRibbonItem(id: unknown, app: MacApp): Promise<void> {
+  const item = parseRibbonItemId(id);
+  if (item === null) return;
+  switch (item.kind) {
+    case 'show':
+      return bringForwardMain(app);
+    case 'off':
+      return setRibbon(app, false);
+    case 'display':
+      return moveRibbon(app, item.uid);
+    case 'setting':
+      if (item.change.key === 'ribbonStyle' || item.change.key === 'ribbonAlign' || item.change.key === 'ribbonEdge') return setRibbonLook(app, item.change);
+      return;
+  }
+}
+
+/** A system event. `screens` (a display plugged, unplugged, rearranged, or rescaled): the displays
+ *  are read again, and, with the Ribbon on, it goes where it belongs now (its stored display when
+ *  connected, else the main display), re-placed, with the new allowed width pushed. Anything else: nothing. */
+export async function onSystem(kind: string, _value: unknown, app: MacApp): Promise<void> {
+  if (kind !== 'screens') return;
+  await readScreens(app);
+  await statusBarRead;
+  if (!ribbonOn) return;
+  await relayout(app);
 }
 
 /** The main window's page reports its view state: answered only for the main window and only for
@@ -598,10 +743,13 @@ export function init(app: MacApp): void {
   serviceHttp = http;
   const repo = __ANDON_REPO__;
   view = { ...DEFAULT_VIEW }; // the page reports its own once it loads
-  serviceUp = false; // the mini window opens once the service answers
-  miniShown = false;
-  miniMode = false; // until the stored mode is read
-  places = null;
+  serviceUp = false; // the Ribbon window opens once the service answers
+  ribbonShown = false;
+  ribbonSize = null;
+  ribbonOn = false; // until the stored choice is read
+  ribbonUid = null;
+  look = { ribbonStyle: DEFAULT_RIBBON_STYLE, ribbonAlign: DEFAULT_RIBBON_ALIGN, ribbonEdge: DEFAULT_RIBBON_EDGE };
+  screens = null;
   lastTray = null;
   statusBarRead = readStatusBar(app, mine);
   void refreshApps(app); // warm the menu's app check, so the first right-click has it
@@ -635,7 +783,7 @@ export function init(app: MacApp): void {
     // on another port: load the board now, keeping `?shell=mac` so the page keeps its Mac frame.
     if (windowLoad({ kind: 'done', found, port }, true) === 'board') app.window('main').eval(reloadScript(port));
     serviceUp = true;
-    void syncMini(app); // the mini view, when Andon was left in mini mode
+    void syncRibbon(app); // the Ribbon, when it was left on
     andon = startApp({
       http,
       tray: (spec, running) => setTray(app, repo, spec, running),
@@ -651,11 +799,9 @@ export function init(app: MacApp): void {
  *  the show to land on the Space the user is on, not on the window's old one. */
 const SPACE_SETTLE_MS = 150;
 
-/** A left click on the icon: leave mini mode (closing the mini window first), then show the main
- *  window in front, on this Space. It never hides it: Tiny's `focused` isn't reliable at click time
+/** A left click on the icon: show the main window in front, on this Space. It never hides it: Tiny's `focused` isn't reliable at click time
  *  (rework 2); the close button hides the window. */
 const showMain = oneAtATime(async (app: MacApp): Promise<void> => {
-  await leaveMiniMode(app);
   const main = app.window('main');
   let state: MacWinState | null;
   try {
@@ -685,11 +831,8 @@ const showMain = oneAtATime(async (app: MacApp): Promise<void> => {
 /** A menu item's id, or null for a left click on the icon (the tray spec sets `primaryAction`). */
 export async function onTray(id: string | null, app: MacApp): Promise<void> {
   if (id === null) return showMain(app);
-  if (id === SHOW_ID) {
-    await leaveMiniMode(app);
-    app.window('main').show();
-  }
-  if (id === MINI_MODE_ID) return toggleMini(app);
+  if (id === SHOW_ID) app.window('main').show();
+  if (id === RIBBON_ID) return toggleRibbon(app);
   if (id === QUIT_ID) {
     stopAll();
     app.quit();
@@ -700,7 +843,6 @@ export async function onTray(id: string | null, app: MacApp): Promise<void> {
  *  hidden, so its child, the Settings window, is visible too. No state: show it as is. A step that
  *  throws is logged, and Settings… still goes on. */
 async function bringBackMain(app: MacApp): Promise<void> {
-  await leaveMiniMode(app); // the full app and the mini view are never both shown
   const main = app.window('main');
   let state: MacWinState | null;
   try {
@@ -838,8 +980,8 @@ export async function onMenu(id: string, app: MacApp): Promise<void> {
       return toggleStatusBar(app);
     case 'toggle-merged':
       return toggleMerged(app);
-    case 'toggle-mini':
-      return toggleMini(app);
+    case 'toggle-ribbon':
+      return toggleRibbon(app);
     case 'page':
       // Ask the board's page to act (it owns Needs Me, the Settled sheet, the sidebar, and the
       // inspector); it reports its new state back. A sheet shows the board first, as What's New does.
@@ -1189,7 +1331,7 @@ async function readHandoffMode(app: MacApp): Promise<HandoffMode> {
 async function snapshot(app: MacApp): Promise<Settings> {
   await statusBarRead;
   const [t3Handoff, t3] = await Promise.all([readHandoffMode(app), findT3()]);
-  return settingsSnapshot({ statusBarHidden, t3Handoff, mergedHidden }, t3 !== null);
+  return settingsSnapshot({ statusBarHidden, t3Handoff, mergedHidden, ...look }, t3 !== null);
 }
 
 /** The settings, from the stored choices (once init has read them); null for any other window. */
@@ -1213,6 +1355,11 @@ export async function setSetting(params: unknown, app: MacApp, meta: unknown): P
       break;
     case 'mergedHidden':
       await setMerged(app, change.value);
+      break;
+    case 'ribbonStyle':
+    case 'ribbonAlign':
+    case 'ribbonEdge':
+      await setRibbonLook(app, change);
       break;
   }
   return snapshot(app);
@@ -1399,10 +1546,15 @@ const isListedProject = (projects: readonly MenuProject[], pid: string): boolean
  * bad job id restores WebKit's menu too. A newer ask (of either menu) wins over a slower fetch.
  */
 export async function showJobMenu(params: unknown, app: MacApp, meta: unknown, host: JobMenuHost = hostJobMenu): Promise<void> {
-  if (!fromMainWindow(meta) && !fromMiniWindow(meta)) return;
+  if (!fromMainWindow(meta) && !fromRibbonWindow(meta)) return;
   const seq = ++menuSeq;
   armedProject = null;
   armedEpic = null;
+  if (fromRibbonWindow(meta) && noParams(params)) {
+    // The Ribbon's disarm (`jobMenu(null)`, `{}` through the bridge): its own menu on empty glass.
+    armedJob = null;
+    return setRibbonMenu(app, seq);
+  }
   const req = jobMenuRequest(params);
   if (req === null || !isListedProject(host.projects(), req.project)) {
     armedJob = null;
@@ -1489,8 +1641,8 @@ export async function runJobItem(id: unknown, app: MacApp, host: JobMenuHost = h
 
 // ---- an epic's right-click menu (076) ----
 // The job menu's twin, on an epic's name in its sub-lane: the page names the epic by its project id
-// and slug (`epicMenu({ project, epic })`), and nothing else, and only the main window and the mini
-// window are answered.
+// and slug (`epicMenu({ project, epic })`), and nothing else, and only the main window and the
+// Ribbon window are answered.
 // The epic and its `session` come from the project's board (its `epics`, each the epic's
 // `epic.json`), fetched from the service as the job menu does, and the link is built only from that
 // `session`, by the job menu's own check and `threadLink`. A click fetches the board again and
@@ -1502,10 +1654,10 @@ export async function runJobItem(id: unknown, app: MacApp, host: JobMenuHost = h
  * the board is fetched, Open in T3 Code enabled only when `t3` is found and the epic's `session`
  * passes the check. An epic missing from the board, a malformed request, or an unknown project
  * restores WebKit's menu; a failed fetch keeps the menu grayed. Any window but the main window and
- * the mini window (or no meta) is not answered at all. A newer ask (of any menu) wins over a slower fetch.
+ * the Ribbon window (or no meta) is not answered at all. A newer ask (of any menu) wins over a slower fetch.
  */
 export async function showEpicMenu(params: unknown, app: MacApp, meta: unknown, host: JobMenuHost = hostJobMenu): Promise<void> {
-  if (!fromMainWindow(meta) && !fromMiniWindow(meta)) return;
+  if (!fromMainWindow(meta) && !fromRibbonWindow(meta)) return;
   const seq = ++menuSeq;
   armedProject = null;
   armedJob = null;
@@ -1611,7 +1763,7 @@ export async function closeAbout(params: unknown, app: MacApp, meta: unknown): P
   return true;
 }
 
-/** The pages' api: `projectMenu`, `getSettings`, `setSetting`, `handOff`, `jobMenu`, `setViewState`, `getAbout`, `startWork`, `closeAbout`, `epicMenu`, the mini view's `openJob`, `showAndon`, and `fitWidget`, and the main window's `enterMini` (tinyjs.json's gate enables each by name). */
+/** The pages' api: `projectMenu`, `getSettings`, `setSetting`, `handOff`, `jobMenu`, `setViewState`, `getAbout`, `startWork`, `closeAbout`, `epicMenu`, and the Ribbon's `openJob`, `showAndon`, `fitRibbon`, `openThread`, and `openProject` (tinyjs.json's gate enables each by name). */
 export const api = {
   projectMenu: (params: unknown, app: MacApp): Promise<void> => showProjectMenu(params, app, listedProjects()),
   getSettings: (_params: unknown, app: MacApp, meta: unknown): Promise<Settings | null> => getSettings(app, meta),
@@ -1625,13 +1777,15 @@ export const api = {
   epicMenu: (params: unknown, app: MacApp, meta: unknown): Promise<void> => showEpicMenu(params, app, meta),
   openJob: (params: unknown, app: MacApp, meta: unknown): Promise<boolean> => openJob(params, app, meta),
   showAndon: (params: unknown, app: MacApp, meta: unknown): Promise<boolean> => showAndon(params, app, meta),
-  fitWidget: (params: unknown, app: MacApp, meta: unknown): Promise<boolean> => fitWidget(params, app, meta),
-  enterMini: (params: unknown, app: MacApp, meta: unknown): Promise<boolean> => enterMini(params, app, meta),
+  fitRibbon: (params: unknown, app: MacApp, meta: unknown): Promise<boolean> => fitRibbon(params, app, meta),
+  openThread: (params: unknown, app: MacApp, meta: unknown): Promise<boolean> => openThread(params, app, meta),
+  openProject: (params: unknown, app: MacApp, meta: unknown): Promise<boolean> => openProject(params, app, meta),
 };
 
-/** A click in the right-click menu: an `epic-menu:` id goes to the epic menu, a `job-menu:` id to the
- *  job menu, every other id to the project menu. */
+/** A click in the right-click menu: a `ribbon-menu:` id goes to the Ribbon menu, an `epic-menu:` id
+ *  to the epic menu, a `job-menu:` id to the job menu, every other id to the project menu. */
 export async function onContextMenu(id: string, app: MacApp): Promise<void> {
+  if (isRibbonItemId(id)) return runRibbonItem(id, app);
   if (isEpicItemId(id)) return runEpicItem(id, app);
   if (isJobItemId(id)) return runJobItem(id, app);
   await runProjectItem(id, app, listedProjects(), apps?.t3 ?? null);

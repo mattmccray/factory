@@ -3,15 +3,16 @@
 import { afterEach, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { closeAbout, enterMini, fitWidget, getAbout, api, openJob, showAndon, startWork, assetPath, checkApps, checkFound, dockIcon, findAppBundle, findT3, lookupIcon, getSettings, handOff, hostHandoff, hostJobMenu, init, onContextMenu, runEpicItem, runJobItem, showEpicMenu, showJobMenu, onMenu, onNavigate, onTray, reloadScript, runProjectItem, setDock, setSetting, setTray, setViewState, showProjectMenu, trayIcon } from './backend';
-import type { HandoffHost, JobMenuHost, StartWorkHost, MacApp, MacNavEvent, MacTraySpec, MacWinState, RunResult } from './backend';
+import { closeAbout, fitRibbon, getAbout, api, onSystem, openJob, openProject, openThread, runRibbonItem, showAndon, startWork, assetPath, checkApps, checkFound, dockIcon, findAppBundle, findT3, lookupIcon, getSettings, handOff, hostHandoff, hostJobMenu, init, onContextMenu, runEpicItem, runJobItem, showEpicMenu, showJobMenu, onMenu, onNavigate, onTray, reloadScript, runProjectItem, setDock, setSetting, setTray, setViewState, showProjectMenu, trayIcon } from './backend';
+import type { HandoffHost, JobMenuHost, StartWorkHost, MacApp, MacNavEvent, MacScreen, MacTraySpec, MacWinState, RunResult } from './backend';
+import { ribbonPlacement, ribbonWidth } from './ribbon';
 import { itemId, projectMenuItems } from './projectmenu';
 import { epicItemId, epicMenuItems } from './epicmenu';
 import { jobItemId, jobMenuItems, threadLink } from './jobmenu';
 import type { Availability, MenuProject } from './projectmenu';
 import type { HandoffMode, Settings } from './settings';
-import { ABOUT_ID, ABOUT_SIZE, CLOSE_WINDOW_ID, MINI_MODE_ID, miniWindow, NEW_EXPLORATION_ID, GITHUB_URL, aboutWindow, DEFAULT_VIEW, GITHUB_ID, INSPECTOR_ID, MERGED_ID, MINIMIZE_ID, NEEDS_ME_ID, SETTINGS_ID, SETTINGS_SIZE, SETTLED_ID, SHOW_MAIN_ID, SIDEBAR_ID, STATUS_BAR_ID, WHATS_NEW_ID, ZOOM_ID, appMenu, settingsWindow } from './appmenu';
-import type { MenuState } from './appmenu';
+import { ABOUT_ID, ABOUT_SIZE, CLOSE_WINDOW_ID, RIBBON_ID, ribbonWindow, NEW_EXPLORATION_ID, GITHUB_URL, aboutWindow, DEFAULT_VIEW, GITHUB_ID, INSPECTOR_ID, MERGED_ID, MINIMIZE_ID, NEEDS_ME_ID, SETTINGS_ID, SETTINGS_SIZE, SETTLED_ID, SHOW_MAIN_ID, SIDEBAR_ID, STATUS_BAR_ID, WHATS_NEW_ID, ZOOM_ID, appMenu, settingsWindow } from './appmenu';
+import type { MenuState, RibbonQuery } from './appmenu';
 import { QUIT_ID, trayNotice, traySpec } from './badge';
 import { INSTALL_NOTICE, PROBE_MS } from './autostart';
 import { noServicePage } from './noservice';
@@ -67,6 +68,7 @@ function fakeApp(state: MacWinState | null, fail: Failures = {}): { app: MacApp;
       zoom: () => calls.push(`${id}.zoom`),
       setResizable: (on) => calls.push(`${id}.resizable(${on})`),
       setSize: (w, h) => calls.push(`${id}.setSize(${w}x${h})`),
+      setPosition: (x, y) => calls.push(`${id}.setPosition(${x},${y})`),
       setMinSize: (w, h) => calls.push(`${id}.setMinSize(${w}x${h})`),
       close: () => calls.push(`${id}.close`),
       hide: (opts) => calls.push(`${id}.hide(${JSON.stringify(opts)})`),
@@ -77,6 +79,10 @@ function fakeApp(state: MacWinState | null, fail: Failures = {}): { app: MacApp;
     screens: async () => {
       calls.push('screens');
       return [];
+    },
+    foregroundScreen: async () => {
+      calls.push('foregroundScreen');
+      return null;
     },
     windows: async () => ['main'],
     win: { open: (id) => calls.push(`win.open(${id})`) },
@@ -117,11 +123,11 @@ function fakeApp(state: MacWinState | null, fail: Failures = {}): { app: MacApp;
 const st = (minimized: boolean, fullscreen = false, visible = true): MacWinState => ({ minimized, fullscreen, allSpaces: false, visible, focused: false, ...FRAME });
 /** The main window's frame in every `st` state (077): a 1280x820 window at (200, 100) on a 1728x1117 screen at the origin. */
 const FRAME = { x: 200, y: 100, width: 1280, height: 820, outer: { width: 1280, height: 820 }, screen: { width: 1728, height: 1117, scale: 2 }, local: { x: 200, y: 100 }, screenId: 1 };
-/** Where Settings (480x360) and About (440x400) open, centered on FRAME (077 AC3). */
-const SETTINGS_AT = { x: 200 + 400, y: 100 + 230 };
+/** Where Settings (480x480) and About (440x400) open, centered on FRAME (077 AC3). */
+const SETTINGS_AT = { x: 200 + 400, y: 100 + 170 };
 const ABOUT_AT = { x: 200 + 420, y: 100 + 210 };
 /** After a child window opens: its fixed size set (over any size Tiny remembered), then not resizable. */
-const settingsFixed: unknown[][] = [['settings.setSize', 480, 360], ['settings.resizable', false]];
+const settingsFixed: unknown[][] = [['settings.setSize', 480, 480], ['settings.resizable', false]];
 const aboutFixed: unknown[][] = [['about.setSize', 440, 400], ['about.resizable', false]];
 /** Show on the Space the user is on: join every Space, show, then pin it back to one. */
 const showHere = (...mid: string[]): string[] => ['main.getState', 'main.allSpaces(true)', ...mid, 'main.show', 'main.allSpaces(false)'];
@@ -525,6 +531,7 @@ function menuApp(stored: unknown): { app: MacApp; log: unknown[][]; store: Map<s
     zoom: () => log.push([`${id}.zoom`]),
     setResizable: (on) => log.push([`${id}.resizable`, on]),
     setSize: (w, h) => log.push([`${id}.setSize`, w, h]),
+    setPosition: (x, y) => log.push([`${id}.setPosition`, x, y]),
     setMinSize: (w, h) => log.push([`${id}.setMinSize`, w, h]),
     close: () => {
       open.delete(id);
@@ -558,7 +565,7 @@ async function initMenu(stored: unknown): Promise<ReturnType<typeof menuApp>> {
 
 const menuSet = (log: unknown[][]): unknown[][] => log.filter((e) => e[0] === 'menu.set');
 /** The menu bar for a status bar and Merged column state, with the page's default view. */
-const bar = (statusBarHidden: boolean, mergedHidden = false): ReturnType<typeof appMenu> => appMenu({ statusBarHidden, mergedHidden, miniMode: false, view: { ...DEFAULT_VIEW } } satisfies MenuState);
+const bar = (statusBarHidden: boolean, mergedHidden = false): ReturnType<typeof appMenu> => appMenu({ statusBarHidden, mergedHidden, ribbon: false, view: { ...DEFAULT_VIEW } } satisfies MenuState);
 
 test('AC3: init sets the menu bar with the label for the stored state', async () => {
   const shown = await initMenu(null);
@@ -913,7 +920,7 @@ test('073 AC5: closeAbout from any window but About, with malformed meta, or wit
     expect({ meta, r: await closeAbout(null, m.app, meta) }).toEqual({ meta, r: false });
     expect({ meta, r: await api.closeAbout({ window: 'about' }, m.app, meta) }).toEqual({ meta, r: false });
   }
-  for (const meta of [{ window: 'main' }, { window: 'settings' }, { window: 'mini' }, {}, null, undefined]) {
+  for (const meta of [{ window: 'main' }, { window: 'settings' }, { window: 'ribbon' }, {}, null, undefined]) {
     expect({ meta, r: await closeAbout({}, m.app, meta) }).toEqual({ meta, r: false }); // 103 AC4
     expect({ meta, r: await api.closeAbout({}, m.app, meta) }).toEqual({ meta, r: false });
   }
@@ -1025,7 +1032,7 @@ const movedTo = (x: number, y: number, origin = { x: 0, y: 0 }): MacWinState => 
 });
 /** Each child window: its menu id, window id, options builder, and fixed size. */
 const CHILDREN = [
-  { menu: SETTINGS_ID, id: 'settings', options: settingsWindow, size: [480, 360] },
+  { menu: SETTINGS_ID, id: 'settings', options: settingsWindow, size: [480, 480] },
   { menu: ABOUT_ID, id: 'about', options: aboutWindow, size: [440, 400] },
 ] as const;
 
@@ -1113,7 +1120,7 @@ test('077 AC5: with the main window state null or failing, the child opens with 
 
 const SETTINGS_META = { window: 'settings', origin: 'http://127.0.0.1:8766' };
 /** The settings with the status bar choice, the default T3 Code choice, and no `t3` (the fake `tjs` has no files). */
-const snap = (hidden: boolean, t3Handoff: HandoffMode = 'draft', t3Found = false, mergedHidden = false): Settings => ({ statusBarHidden: hidden, t3Handoff, mergedHidden, t3Found });
+const snap = (hidden: boolean, t3Handoff: HandoffMode = 'draft', t3Found = false, mergedHidden = false): Settings => ({ statusBarHidden: hidden, t3Handoff, mergedHidden, ribbonStyle: 'capsules', ribbonAlign: 'center', ribbonEdge: 'top', t3Found });
 
 test('035 AC2: from any window but Settings, getSettings and setSetting answer null and change nothing', async () => {
   const m = await initMenu(true);
@@ -1511,7 +1518,7 @@ test("AC2: a newer request wins over an older one's slower app check", async () 
 });
 
 test('AC2: the api names its methods, and with the app not following the service it lists no project', async () => {
-  expect(Object.keys(api)).toEqual(['projectMenu', 'getSettings', 'setSetting', 'handOff', 'jobMenu', 'setViewState', 'getAbout', 'startWork', 'closeAbout', 'epicMenu', 'openJob', 'showAndon', 'fitWidget', 'enterMini']);
+  expect(Object.keys(api)).toEqual(['projectMenu', 'getSettings', 'setSetting', 'handOff', 'jobMenu', 'setViewState', 'getAbout', 'startWork', 'closeAbout', 'epicMenu', 'openJob', 'showAndon', 'fitRibbon', 'openThread', 'openProject']);
   fakeMachine([], []);
   const { app, log } = contextApp();
   await api.projectMenu({ project: PID }, app);
@@ -2434,8 +2441,8 @@ test('076 AC2: a missing epic, a missing or malformed session, a failed fetch, a
   }
 });
 
-test('076 AC3, 100 AC3: another window, or no meta, is not answered: no menu set, nothing fetched', async () => {
-  for (const meta of [undefined, null, {}, { window: 'settings' }, { window: 'about' }, { window: 'widget' }, 'main', 'mini', { window: 'Main' }]) {
+test('076 AC3, Ribbon AC6: another window, or no meta, is not answered: no menu set, nothing fetched', async () => {
+  for (const meta of [undefined, null, {}, { window: 'settings' }, { window: 'about' }, { window: 'widget' }, { window: 'mini' }, 'main', 'ribbon', { window: 'Main' }]) {
     const { app, log } = jobApp();
     const h = epicHost();
     await showEpicMenu({ project: PID, epic: MENU_EPIC }, app, meta, h.host);
@@ -2447,8 +2454,8 @@ test('076 AC3, 100 AC3: another window, or no meta, is not answered: no menu set
   }
 });
 
-test("100 AC3: the mini window gets the board's job and epic menus, as the main window does", async () => {
-  const MINI = { window: 'mini', origin: 'http://127.0.0.1:8766' };
+test("Ribbon AC6: the Ribbon window gets the board's job and epic menus, as the main window does, and its disarm sets the Ribbon menu", async () => {
+  const MINI = { window: 'ribbon', origin: 'http://127.0.0.1:8766' };
   const a = jobApp();
   const jh = jobHost();
   await showJobMenu(null, a.app, MAIN, jh.host); // disarm: an earlier test may have armed this job
@@ -2461,9 +2468,17 @@ test("100 AC3: the mini window gets the board's job and epic menus, as the main 
   b.log.length = 0;
   await showEpicMenu({ project: PID, epic: MENU_EPIC }, b.app, MINI, eh.host);
   expect(b.log.at(-1)).toEqual(['menu.setContext', epicMenuItems(PID, MENU_EPIC, true)]);
-  // the mini page disarms with a null ask, as the board does
+  // the Ribbon page disarms with a null ask (`{}` through the bridge): its own menu on empty glass
+  for (const disarm of [null, {}]) {
+    b.log.length = 0;
+    await showJobMenu(disarm, b.app, MINI, jh.host);
+    const set = b.log.at(-1)?.[1];
+    const labels = Array.isArray(set) ? set.map((i: unknown) => (typeof i === 'object' && i !== null ? (Reflect.get(i, 'label') ?? '—') : '?')) : null;
+    expect({ disarm, labels }).toEqual({ disarm, labels: ['Show Andon', '—', 'Style', 'Align', 'Edge', 'Move to display', '—', 'Turn Off Ribbon'] });
+  }
+  // the board's own disarm still restores WebKit's menu
   b.log.length = 0;
-  await showJobMenu(null, b.app, MINI, jh.host);
+  await showJobMenu(null, b.app, MAIN, jh.host);
   expect(b.log).toEqual([['menu.setContext', null]]);
 });
 
@@ -2526,7 +2541,7 @@ test('076 AC4: onContextMenu sends epic-menu ids to the epic menu, job-menu ids 
   expect(log).toEqual([['menu.setContext', null]]);
   const src = await Bun.file(join(import.meta.dir, 'backend.ts')).text();
   const body = /export async function onContextMenu\([^)]*\)[^{]*\{\n([\s\S]*?)\n\}/.exec(src)?.[1]?.split('\n').map((l) => l.trim());
-  expect(body).toEqual(['if (isEpicItemId(id)) return runEpicItem(id, app);', 'if (isJobItemId(id)) return runJobItem(id, app);', 'await runProjectItem(id, app, listedProjects(), apps?.t3 ?? null);']);
+  expect(body).toEqual(['if (isRibbonItemId(id)) return runRibbonItem(id, app);', 'if (isEpicItemId(id)) return runEpicItem(id, app);', 'if (isJobItemId(id)) return runJobItem(id, app);', 'await runProjectItem(id, app, listedProjects(), apps?.t3 ?? null);']); // the Ribbon menu's ids first
 });
 
 test('076: a newer ask of any menu wins over a slower epic board fetch, and an epic ask wins over a slower job fetch', async () => {
@@ -3337,493 +3352,514 @@ test('088 AC5: a failed open (false or a throw) shows one notification naming th
   expect(logged).toEqual(["andon: Couldn't open factory on GitHub: the page did not open", "andon: Couldn't open factory on GitHub: no browser"]);
 });
 
-// ---- 100: mini mode (in place of the desk widget, 092) ----
+// ---- the Ribbon window (andon-ribbon-window), in mini mode's place ----
 
-const MINI_META = { window: 'mini', origin: 'http://127.0.0.1:8766' };
-/** The main display, as Tiny lists it: a 25-point menu bar. */
-const MAIN_SCREEN = { id: 1, uid: 'MAIN-UUID', primary: true, x: 0, y: 0, width: 1728, height: 1117, visible: { x: 0, y: 25, width: 1728, height: 1092 } };
-/** A second display, to the right. */
-const SIDE_SCREEN = { id: 2, uid: 'SIDE-UUID', primary: false, x: 1728, y: -200, width: 2560, height: 1440, visible: { x: 1728, y: -200, width: 2560, height: 1440 } };
-/** Where the mini view opens the first time with the main window on the main display: its top-right corner, 20 points in, below the menu bar. */
-const TOP_RIGHT = { x: 1728 - 332 - 20, y: 25 + 20 };
+const RIBBON_META = { window: 'ribbon', origin: 'http://127.0.0.1:8766' };
+/** The main display, as Tiny lists it: a 25-point menu bar and a 70-point Dock. */
+const MAIN_SCREEN: MacScreen = { id: 1, uid: 'MAIN-UUID', name: 'Built-in Retina Display', primary: true, x: 0, y: 0, width: 1728, height: 1117, visible: { x: 0, y: 25, width: 1728, height: 1022 } };
+/** A second display, to the right, its Dock hidden. */
+const SIDE_SCREEN: MacScreen = { id: 2, uid: 'SIDE-UUID', name: 'Studio Display', primary: false, x: 1728, y: -200, width: 2560, height: 1440, visible: { x: 1728, y: -200, width: 2560, height: 1440 } };
+/** The Ribbon's settings with nothing stored, at a width. */
+const query = (width: number, over: Partial<RibbonQuery> = {}): RibbonQuery => ({ style: 'capsules', align: 'center', edge: 'top', ...over, width });
 
-/** The menu fake, with `stored` in its store, the trays it is set to, and two displays. */
-function miniApp(stored: Record<string, unknown> = {}): ReturnType<typeof menuApp> & { trays: MacTraySpec[] } {
+/** The menu fake, with `stored` in its store, the trays it is set to, the displays (changeable), and
+ *  the display `foregroundScreen()` names (changeable). */
+function ribbonApp(stored: Record<string, unknown> = {}): ReturnType<typeof menuApp> & { trays: MacTraySpec[]; displays: { list: MacScreen[]; front: MacScreen | null } } {
   const m = menuApp(null);
   for (const [k, v] of Object.entries(stored)) m.store.set(k, v);
   const trays: MacTraySpec[] = [];
+  const displays: { list: MacScreen[]; front: MacScreen | null } = { list: [MAIN_SCREEN, SIDE_SCREEN], front: MAIN_SCREEN };
   m.app.tray = { set: (spec) => void trays.push(spec) };
-  m.app.screens = async () => [MAIN_SCREEN, SIDE_SCREEN];
-  return { ...m, trays };
+  m.app.screens = async () => [...displays.list];
+  m.app.foregroundScreen = async () => {
+    m.log.push(['foregroundScreen']);
+    return displays.front;
+  };
+  return { ...m, trays, displays };
 }
 
-/** init with `stored`, the service answering (or never, with `up` false), until the menu bar is set and the app settles. */
-async function initMini(stored: Record<string, unknown> = {}, up = true): Promise<ReturnType<typeof miniApp>> {
+/** Polls until `done` holds (each turn yields to the event loop); the caller asserts what it waited for. */
+const waitFor = async (done: () => boolean): Promise<void> => {
+  for (let i = 0; i < 5000 && !done(); i++) await new Promise((r) => setTimeout(r, 0));
+};
+
+/** init with `stored`, the service answering (or never, with `up` false), until the menu bar is set,
+ *  the app has started, and (when stored on) the Ribbon window has opened. */
+async function initRibbon(stored: Record<string, unknown> = {}, up = true, displays?: (w: ReturnType<typeof ribbonApp>) => void): Promise<ReturnType<typeof ribbonApp>> {
   if (up) serviceCurl({ on: true }, []);
   else fakeGlobals(() => ({ stdout: new ReadableStream<Uint8Array>(), kill: () => undefined, wait: never }));
-  const w = miniApp(stored);
+  const w = ribbonApp(stored);
+  displays?.(w);
+  const on = stored.ribbonOn === true;
   await logging(async () => {
     init(w.app);
-    await until(() => w.log.some((e) => e[0] === 'menu.set') && (!up || w.trays.length > 1));
-    await settle();
+    await waitFor(() => w.log.some((e) => e[0] === 'menu.set') && (!up || w.trays.length > 1) && (!up || !on || w.open.has('ribbon')));
   });
+  expect(w.log.some((e) => e[0] === 'menu.set')).toBe(true);
+  if (up && on) expect(w.open.has('ribbon')).toBe(true);
   return w;
 }
 
-/** The Mini Mode item of a tray spec's menu. */
-const trayItem = (spec: MacTraySpec | undefined): unknown => spec?.menu?.find((i) => i.id === MINI_MODE_ID);
+/** The Ribbon item of a tray spec's menu. */
+const trayRibbon = (spec: MacTraySpec | undefined): unknown => spec?.menu?.find((i) => i.id === RIBBON_ID);
 /** The Window menu's items in the logged menu.set. */
 const windowItems = (log: unknown[][]): unknown[] => {
   const set = log.find((e) => e[0] === 'menu.set')?.[1];
   const menus: ReturnType<typeof appMenu> = Array.isArray(set) ? set.filter((x): x is ReturnType<typeof appMenu>[number] => typeof x === 'object' && x !== null) : [];
   return menus.find((x) => x.title === 'Window')?.items ?? [];
 };
-const windowItem = (log: unknown[][]): unknown => windowItems(log).find((i) => typeof i === 'object' && i !== null && Reflect.get(i, 'id') === MINI_MODE_ID);
-const miniOpens = (log: unknown[][]): unknown[][] => log.filter((e) => e[0] === 'win.open' && e[1] === 'mini');
+const windowRibbon = (log: unknown[][]): unknown => windowItems(log).find((i) => typeof i === 'object' && i !== null && Reflect.get(i, 'id') === RIBBON_ID);
+const ribbonItemOf = (on: boolean): unknown => ({ id: RIBBON_ID, label: 'Ribbon', key: 'R', checked: on });
+const trayItemOf = (on: boolean): unknown => ({ id: RIBBON_ID, label: 'Ribbon', checked: on });
+const ribbonOpens = (log: unknown[][]): unknown[][] => log.filter((e) => e[0] === 'win.open' && e[1] === 'ribbon');
+/** Every call that would show, hide, move, or resize the main window. */
+const mainMoves = (log: unknown[][]): unknown[][] => log.filter((e) => typeof e[0] === 'string' && /^main\.(show|hide|restore|minimize|zoom|setSize|setPosition|allSpaces)$/.test(e[0]));
+const ribbonPushes = (log: unknown[][]): unknown[] => log.filter((e) => e[0] === 'push' && e[1] === 'ribbon').map((e) => e[2]);
 const at = (log: unknown[][], name: string): number => log.findIndex((e) => e[0] === name);
-const itemOf = (on: boolean): unknown => ({ id: MINI_MODE_ID, label: 'Mini Mode', key: 'M', checked: on });
-const trayItemOf = (on: boolean): unknown => ({ id: MINI_MODE_ID, label: 'Mini Mode', checked: on });
-/** The main window is never resized or moved. */
-const mainFrameUntouched = (log: unknown[][]): boolean => !log.some((e) => e[0] === 'main.setSize' || e[0] === 'main.zoom' || e[0] === 'main.restore');
 
-test('100 AC6: with nothing stored, Andon launches in the full app: no mini window, the main window not hidden, both items unchecked', async () => {
-  const w = await initMini();
-  expect(miniOpens(w.log)).toEqual([]);
-  expect(w.log.some((e) => e[0] === 'main.hide')).toBe(false);
-  expect(windowItem(w.log)).toEqual(itemOf(false));
-  expect(trayItem(w.trays.at(-1))).toEqual(trayItemOf(false));
+test('Ribbon AC1: with nothing stored, Andon launches with the Ribbon off: no Ribbon window, both items unchecked, the main window untouched', async () => {
+  const w = await initRibbon();
+  expect(ribbonOpens(w.log)).toEqual([]);
+  expect(mainMoves(w.log)).toEqual([]);
+  expect(windowRibbon(w.log)).toEqual(ribbonItemOf(false));
+  expect(trayRibbon(w.trays.at(-1))).toEqual(trayItemOf(false));
   await onTray(QUIT_ID, w.app);
 });
 
-test('100 AC1: Window → Mini Mode, the tray menu item, or the shrink button hides the main window, opens the floating mini window, checks both items, and stores it', async () => {
-  const ways: Array<{ name: string; enter: (app: MacApp) => Promise<unknown> }> = [
-    { name: 'Window menu', enter: (app) => onMenu(MINI_MODE_ID, app) },
-    { name: 'tray menu', enter: (app) => onTray(MINI_MODE_ID, app) },
-    { name: 'shrink button', enter: (app) => api.enterMini(null, app, MAIN_META) },
-    { name: 'shrink button, through the bridge ({})', enter: (app) => api.enterMini({}, app, MAIN_META) }, // 103 AC2
-    { name: 'enterMini with {}', enter: (app) => enterMini({}, app, MAIN_META) },
+test('Ribbon AC1: Window → Ribbon (⇧⌘R) or the tray item turns it on, checks both, stores it, and opens its window; the main window gets no call', async () => {
+  const ways: Array<{ name: string; toggle: (app: MacApp) => Promise<unknown> }> = [
+    { name: 'Window menu', toggle: (app) => onMenu(RIBBON_ID, app) },
+    { name: 'tray menu', toggle: (app) => onTray(RIBBON_ID, app) },
   ];
   for (const way of ways) {
-    const w = await initMini();
+    const w = await initRibbon();
     w.log.length = 0;
-    await way.enter(w.app);
-    await settle();
-    expect({ way: way.name, hide: w.log.filter((e) => e[0] === 'main.hide') }).toEqual({ way: way.name, hide: [['main.hide', { app: false }]] });
-    expect(mainFrameUntouched(w.log)).toBe(true);
-    expect(miniOpens(w.log)).toEqual([['win.open', 'mini', miniWindow(8766, TOP_RIGHT)]]);
-    expect(at(w.log, 'main.hide')).toBeLessThan(at(w.log, 'win.open')); // never both shown
-    const o = at(w.log, 'win.open');
-    expect(w.log.slice(o + 1, o + 4)).toEqual([
-      ['mini.level', 'floating'],
-      ['mini.allSpaces', true],
-      ['mini.clickThrough', false],
-    ]);
-    expect(w.log).toContainEqual(['menu.update', MINI_MODE_ID, { checked: true }]);
-    expect(trayItem(w.trays.at(-1))).toEqual(trayItemOf(true));
-    expect(w.store.get('miniMode')).toBe(true);
-    expect(w.log.some((e) => e[0] === 'push' || e[0] === 'main.push')).toBe(false);
-    // entering again changes nothing
-    w.log.length = 0;
-    expect(await enterMini(undefined, w.app, MAIN_META)).toBe(true);
-    await settle();
-    expect(w.log).toEqual([]);
-    await onTray(QUIT_ID, w.app);
-  }
-});
-
-test('100 AC1: enterMini from any other window, or with params, does nothing', async () => {
-  const w = await initMini();
-  w.log.length = 0;
-  for (const meta of [MINI_META, { window: 'settings' }, { window: 'about' }, { window: 'widget' }, {}, null, undefined, 'main']) {
-    expect({ meta, ok: await enterMini(null, w.app, meta) }).toEqual({ meta, ok: false });
-    expect({ meta, ok: await enterMini({}, w.app, meta) }).toEqual({ meta, ok: false }); // 103 AC2
-    expect({ meta, ok: await api.enterMini({}, w.app, meta) }).toEqual({ meta, ok: false });
-  }
-  for (const bad of [[], 'x', { on: true }, { anything: 1 }, 0]) {
-    expect({ bad, ok: await enterMini(bad, w.app, MAIN_META) }).toEqual({ bad, ok: false });
-    expect({ bad, ok: await api.enterMini(bad, w.app, MAIN_META) }).toEqual({ bad, ok: false });
-  }
-  await settle();
-  expect(w.log).toEqual([]);
-  expect(w.store.get('miniMode')).toBeUndefined();
-  await onTray(QUIT_ID, w.app);
-});
-
-test('100 AC2: ⇧⌘M, the tray item, the tray click, ⌘0, Show Andon, or the mini page\'s showAndon remembers the mini view\'s place, closes it, then shows the main window, unchecked and stored', async () => {
-  const ways: Array<{ name: string; leave: (app: MacApp) => Promise<unknown>; moved: boolean }> = [
-    { name: '⇧⌘M', leave: (app) => onMenu(MINI_MODE_ID, app), moved: true },
-    { name: 'tray menu item', leave: (app) => onTray(MINI_MODE_ID, app), moved: true },
-    { name: 'tray click', leave: (app) => onTray(null, app), moved: true },
-    { name: '⌘0', leave: (app) => onMenu(SHOW_MAIN_ID, app), moved: true },
-    { name: 'Show Andon', leave: (app) => onTray('show', app), moved: false },
-    { name: 'showAndon', leave: (app) => api.showAndon(null, app, MINI_META), moved: true },
-    { name: 'showAndon, through the bridge ({})', leave: (app) => api.showAndon({}, app, MINI_META), moved: true }, // 103 AC3
-    { name: 'showAndon with {}', leave: (app) => showAndon({}, app, MINI_META), moved: true },
-    { name: 'showAndon with undefined', leave: (app) => showAndon(undefined, app, MINI_META), moved: true },
-  ];
-  for (const way of ways) {
-    const w = await initMini();
-    await onMenu(MINI_MODE_ID, w.app);
-    await settle();
-    // the mini view sits at (400, 500) on the main display, 332 wide, when it is left
-    w.main.current = { ...st(false), x: 400, y: 500, width: 332, local: { x: 400, y: 500 }, screenId: 1 };
-    w.log.length = 0;
-    await way.leave(w.app);
-    await settle();
+    await way.toggle(w.app);
     const name = way.name;
-    expect({ name, closed: w.log.filter((e) => e[0] === 'mini.close').length, open: w.open.has('mini') }).toEqual({ name, closed: 1, open: false });
-    expect({ name, saved: w.store.get('deskWidgetPlaces') }).toEqual({ name, saved: { last: 'MAIN-UUID', spots: { 'MAIN-UUID': { x: 400, y: 500, width: 332 } } } });
-    expect(at(w.log, 'store.set')).toBeLessThan(at(w.log, 'mini.close'));
-    expect({ name, closeFirst: at(w.log, 'mini.close') < at(w.log, 'main.show') }).toEqual({ name, closeFirst: true }); // never both shown
-    if (way.moved) expect({ name, shown: w.log.filter((e) => String(e[0]).startsWith('main.')) }).toEqual({ name, shown: [['main.allSpaces', true], ['main.show'], ['main.allSpaces', false]] });
-    else expect({ name, shown: w.log.filter((e) => String(e[0]).startsWith('main.')) }).toEqual({ name, shown: [['main.show']] });
-    expect(mainFrameUntouched(w.log)).toBe(true);
-    expect(w.log).toContainEqual(['menu.update', MINI_MODE_ID, { checked: false }]);
-    expect(trayItem(w.trays.at(-1))).toEqual(trayItemOf(false));
-    expect(w.store.get('miniMode')).toBe(false);
-    expect(miniOpens(w.log)).toEqual([]);
-    await onTray(QUIT_ID, w.app);
-  }
-});
-
-test("100 AC2: a pill's openJob leaves mini mode, then asks the main window's page to select that job", async () => {
-  const w = await initMini();
-  await onMenu(MINI_MODE_ID, w.app);
-  await settle();
-  w.log.length = 0;
-  expect(await api.openJob({ project: 'aaaaaaaaaaaa', job: '100-andon-mini-mode' }, w.app, MINI_META)).toBe(true);
-  const push = w.log.findIndex((e) => e[0] === 'main.push');
-  expect(w.log[push]).toEqual(['main.push', 'openjob', { project: 'aaaaaaaaaaaa', id: '100-andon-mini-mode' }]);
-  expect(at(w.log, 'mini.close')).toBeLessThan(at(w.log, 'main.show'));
-  expect(at(w.log, 'main.show')).toBeLessThan(push);
-  expect(w.store.get('miniMode')).toBe(false);
-  expect(mainFrameUntouched(w.log)).toBe(true);
-  await onTray(QUIT_ID, w.app);
-});
-
-test('100 AC2: from any other window, or with malformed params, the mini view methods do nothing', async () => {
-  const w = await initMini();
-  await onMenu(MINI_MODE_ID, w.app);
-  await settle();
-  w.log.length = 0;
-  const job = { project: 'aaaaaaaaaaaa', job: '100-andon-mini-mode' };
-  for (const meta of [MAIN_META, { window: 'widget' }, { window: 'settings' }, { window: 'about' }, {}, null, undefined, 'mini']) {
-    expect(await openJob(job, w.app, meta)).toBe(false);
-    expect(await showAndon(null, w.app, meta)).toBe(false);
-    expect({ meta, ok: await showAndon({}, w.app, meta) }).toEqual({ meta, ok: false }); // 103 AC3
-    expect({ meta, ok: await api.showAndon({}, w.app, meta) }).toEqual({ meta, ok: false });
-    expect(await fitWidget({ width: 332, height: 120 }, w.app, meta)).toBe(false);
-  }
-  for (const bad of [null, {}, { project: 'aaaaaaaaaaaa' }, { project: 'aaaaaaaaaaaa', job: 'nope' }, { project: 'factory', job: '092-x' }, { ...job, extra: 1 }, [job]]) {
-    expect({ bad, ok: await openJob(bad, w.app, MINI_META) }).toEqual({ bad, ok: false });
-  }
-  for (const bad of [[], 'x', { anything: 1 }, { on: true }]) {
-    expect({ bad, ok: await showAndon(bad, w.app, MINI_META) }).toEqual({ bad, ok: false });
-    expect({ bad, ok: await api.showAndon(bad, w.app, MINI_META) }).toEqual({ bad, ok: false });
-  }
-  for (const bad of [null, {}, { height: 120 }, { width: 332 }, { width: 332, height: 10 }, { width: 332, height: 10000 }, { width: 332, height: 120.5 }, { width: 332, height: '120' }, { height: 120, width: 900 }, { height: 120, width: 200 }, { height: 120, width: 332.5 }, { height: 120, width: 332, x: 0 }]) {
-    expect({ bad, ok: await fitWidget(bad, w.app, MINI_META) }).toEqual({ bad, ok: false });
-  }
-  expect(w.log).toEqual([]);
-  expect(w.store.get('miniMode')).toBe(true);
-  await onTray(QUIT_ID, w.app);
-});
-
-// ---- the Tiny JS bridge's no-param delivery (103) ----
-
-/** The three page methods that take no params. */
-type NoParamMethod = 'enterMini' | 'showAndon' | 'closeAbout';
-const noParamHandlers: Record<NoParamMethod, (params: unknown, app: MacApp, meta: unknown) => Promise<boolean>> = {
-  enterMini: api.enterMini,
-  showAndon: api.showAndon,
-  closeAbout: api.closeAbout,
-};
-
-/** A page's call as the Tiny JS bridge delivers it. Tiny JS v0.78.0's runtime/bridge.js calls a
- *  backend handler as `fn(params ?? {}, app, meta)`, so a page that sends no params, or null, reaches
- *  the handler with `{}`. Modeled here, not read from ~/.tinyjs, so the gate depends on nothing
- *  outside the repo. Returns what the handler received and what it answered. */
-async function bridgeCall(method: NoParamMethod, sent: unknown, app: MacApp, meta: unknown): Promise<{ received: unknown; answer: boolean }> {
-  const received = sent ?? {};
-  return { received, answer: await noParamHandlers[method](received, app, meta) };
-}
-
-test('103 AC5: through the Tiny bridge rule (params ?? {}), a page\'s no-param enterMini, showAndon, and closeAbout reach the handler as {} and are answered', async () => {
-  for (const sent of [undefined, null]) {
-    const w = await initMini();
+    expect({ name, stored: w.store.get('ribbonOn') }).toEqual({ name, stored: true });
+    expect(w.log).toContainEqual(['menu.update', RIBBON_ID, { checked: true }]);
+    expect(trayRibbon(w.trays.at(-1))).toEqual(trayItemOf(true));
+    expect({ name, opens: ribbonOpens(w.log).length }).toEqual({ name, opens: 1 });
+    expect({ name, main: mainMoves(w.log) }).toEqual({ name, main: [] });
+    // the same item again turns it off: unchecked, stored, its window closed, the main window still untouched
     w.log.length = 0;
-    expect({ sent, call: await bridgeCall('enterMini', sent, w.app, MAIN_META) }).toEqual({ sent, call: { received: {}, answer: true } });
-    await settle();
-    expect(w.store.get('miniMode')).toBe(true);
-    expect(w.open.has('mini')).toBe(true);
-    expect({ sent, call: await bridgeCall('showAndon', sent, w.app, MINI_META) }).toEqual({ sent, call: { received: {}, answer: true } });
-    await settle();
-    expect(w.store.get('miniMode')).toBe(false);
-    expect(w.open.has('mini')).toBe(false);
-    w.open.add('about');
+    await way.toggle(w.app);
+    expect({ name, stored: w.store.get('ribbonOn') }).toEqual({ name, stored: false });
+    expect(w.log).toContainEqual(['menu.update', RIBBON_ID, { checked: false }]);
+    expect(trayRibbon(w.trays.at(-1))).toEqual(trayItemOf(false));
+    expect(w.log).toContainEqual(['ribbon.close']);
+    expect(w.open.has('ribbon')).toBe(false);
+    expect({ name, main: mainMoves(w.log) }).toEqual({ name, main: [] });
+    await onTray(QUIT_ID, w.app);
+  }
+});
+
+test("Ribbon AC1: either item turns off what the other turned on, and the Ribbon menu's Turn Off Ribbon turns it off", async () => {
+  const offs: Array<{ name: string; off: (app: MacApp) => Promise<unknown> }> = [
+    { name: 'tray after Window', off: (app) => onTray(RIBBON_ID, app) },
+    { name: 'Turn Off Ribbon', off: (app) => onContextMenu('ribbon-menu:off', app) },
+    { name: 'Turn Off Ribbon, direct', off: (app) => runRibbonItem('ribbon-menu:off', app) },
+  ];
+  for (const way of offs) {
+    const w = await initRibbon();
+    await onMenu(RIBBON_ID, w.app);
     w.log.length = 0;
-    expect({ sent, call: await bridgeCall('closeAbout', sent, w.app, ABOUT_META) }).toEqual({ sent, call: { received: {}, answer: true } });
-    expect(w.log).toEqual([['about.close']]);
+    await way.off(w.app);
+    const name = way.name;
+    expect({ name, stored: w.store.get('ribbonOn'), open: w.open.has('ribbon') }).toEqual({ name, stored: false, open: false });
+    expect(w.log).toContainEqual(['menu.update', RIBBON_ID, { checked: false }]);
+    expect(trayRibbon(w.trays.at(-1))).toEqual(trayItemOf(false));
+    expect({ name, main: mainMoves(w.log) }).toEqual({ name, main: [] });
     await onTray(QUIT_ID, w.app);
   }
 });
 
-test('100 AC1: entering mini mode before the service answers does nothing', async () => {
-  const w = await initMini({}, false);
-  w.log.length = 0;
-  await onMenu(MINI_MODE_ID, w.app);
-  expect(await enterMini(null, w.app, MAIN_META)).toBe(true);
-  await settle();
-  expect(w.log).toEqual([]);
-  await onTray(QUIT_ID, w.app);
-});
-
-test('100 AC6: a stored miniMode true launches in mini mode: the main window hidden at init, the mini view opened once the service answers', async () => {
-  const w = await initMini({ miniMode: true });
-  expect(w.log.filter((e) => e[0] === 'main.hide')).toEqual([['main.hide', { app: false }]]);
-  expect(miniOpens(w.log)).toHaveLength(1);
-  expect(at(w.log, 'main.hide')).toBeLessThan(at(w.log, 'win.open'));
-  expect(w.log.some((e) => e[0] === 'main.show')).toBe(false);
-  expect(windowItem(w.log)).toEqual(itemOf(true));
-  expect(trayItem(w.trays.at(-1))).toEqual(trayItemOf(true));
-  await onTray(QUIT_ID, w.app);
-});
-
-test('100 AC6: miniMode false, missing, or malformed opens the full app', async () => {
-  for (const v of [false, 'true', 1, { on: true }, null]) {
-    const w = await initMini({ miniMode: v });
-    expect({ v, opened: miniOpens(w.log).length, hidden: w.log.some((e) => e[0] === 'main.hide') }).toEqual({ v, opened: 0, hidden: false });
-    expect({ v, item: windowItem(w.log) }).toEqual({ v, item: itemOf(false) });
+test('Ribbon AC1: at the next launch the stored choice is restored; a stored miniMode: true with no Ribbon choice launches with it off and the main window shown', async () => {
+  const on = await initRibbon({ ribbonOn: true });
+  expect(windowRibbon(on.log)).toEqual(ribbonItemOf(true));
+  expect(trayRibbon(on.trays.at(-1))).toEqual(trayItemOf(true));
+  expect(ribbonOpens(on.log)).toHaveLength(1);
+  expect(mainMoves(on.log)).toEqual([]);
+  await onTray(QUIT_ID, on.app);
+  for (const stored of [{ miniMode: true }, { miniMode: true, deskWidgetPlaces: { last: 'MAIN-UUID', spots: { 'MAIN-UUID': { x: 1, y: 2 } } } }, { ribbonOn: false, miniMode: true }, { ribbonOn: 'true' }, { ribbonOn: 1 }]) {
+    const w = await initRibbon(stored);
+    expect({ stored, opens: ribbonOpens(w.log), item: windowRibbon(w.log), main: mainMoves(w.log) }).toEqual({ stored, opens: [], item: ribbonItemOf(false), main: [] });
+    expect(w.log.some((e) => e[0] === 'main.hide')).toBe(false); // the main window opens as always (tinyjs.json shows it)
     await onTray(QUIT_ID, w.app);
   }
 });
 
-test('100 AC6: an unreadable store opens the full app', async () => {
-  serviceCurl({ on: true }, []);
-  const w = miniApp();
-  w.app.store = {
-    get: async () => {
-      throw new Error('store unavailable');
-    },
-    set: async () => true,
-  };
-  await logging(async () => {
-    init(w.app);
-    await until(() => w.log.some((e) => e[0] === 'menu.set') && w.trays.length > 1);
-    await settle();
-  });
-  expect(miniOpens(w.log)).toEqual([]);
-  expect(w.log.some((e) => e[0] === 'main.hide')).toBe(false);
-  expect(windowItem(w.log)).toEqual(itemOf(false));
+test('Ribbon AC1: turning it on before the service answers stores and checks it; its window waits for the service', async () => {
+  const w = await initRibbon({}, false);
+  w.log.length = 0;
+  await onMenu(RIBBON_ID, w.app);
+  expect(w.store.get('ribbonOn')).toBe(true);
+  expect(w.log).toContainEqual(['menu.update', RIBBON_ID, { checked: true }]);
+  expect(ribbonOpens(w.log)).toEqual([]);
+  expect(mainMoves(w.log)).toEqual([]);
   await onTray(QUIT_ID, w.app);
 });
 
-test('100 AC6: launched in mini mode with the service not answering yet, the tray click and ⌘0 leave mini mode and show the full app', async () => {
-  for (const leave of [(app: MacApp) => onTray(null, app), (app: MacApp) => onMenu(SHOW_MAIN_ID, app)]) {
-    const w = await initMini({ miniMode: true }, false);
-    expect(w.log.filter((e) => e[0] === 'main.hide')).toHaveLength(1);
-    expect(miniOpens(w.log)).toEqual([]);
-    w.log.length = 0;
-    await leave(w.app);
-    await settle();
-    expect(w.log.filter((e) => e[0] === 'main.show')).toHaveLength(1);
-    expect(w.log.some((e) => e[0] === 'mini.close' || e[0] === 'win.open')).toBe(false);
-    expect(w.store.get('miniMode')).toBe(false);
-    expect(w.log).toContainEqual(['menu.update', MINI_MODE_ID, { checked: false }]);
-    await onTray(QUIT_ID, w.app);
-  }
-});
-
-test('100 AC6: Settings… and About in mini mode leave it first, so the full app and the mini view are never both shown', async () => {
-  for (const id of [SETTINGS_ID, ABOUT_ID]) {
-    const w = await initMini();
-    await onMenu(MINI_MODE_ID, w.app);
-    await settle();
-    w.log.length = 0;
-    await onMenu(id, w.app);
-    await settle();
-    expect({ id, closeFirst: at(w.log, 'mini.close') >= 0 && at(w.log, 'mini.close') < at(w.log, 'win.open') }).toEqual({ id, closeFirst: true });
-    expect(w.store.get('miniMode')).toBe(false);
-    await onTray(QUIT_ID, w.app);
-  }
-});
-
-test('100: a quick enter, leave, enter leaves exactly one mini window', async () => {
-  const w = await initMini();
+test('Ribbon AC1: a quick on, off, on leaves exactly one Ribbon window', async () => {
+  const w = await initRibbon();
   w.log.length = 0;
-  await Promise.all([onMenu(MINI_MODE_ID, w.app), onTray(MINI_MODE_ID, w.app), onMenu(MINI_MODE_ID, w.app)]);
-  await settle();
-  expect(miniOpens(w.log).length - w.log.filter((e) => e[0] === 'mini.close').length).toBe(w.open.has('mini') ? 1 : 0);
-  expect(w.open.has('mini')).toBe(w.store.get('miniMode') === true);
+  await Promise.all([onMenu(RIBBON_ID, w.app), onTray(RIBBON_ID, w.app), onMenu(RIBBON_ID, w.app)]);
+  await waitFor(() => w.open.has('ribbon') === (w.store.get('ribbonOn') === true));
+  expect(ribbonOpens(w.log).length - w.log.filter((e) => e[0] === 'ribbon.close').length).toBe(w.open.has('ribbon') ? 1 : 0);
+  expect(w.open.has('ribbon')).toBe(w.store.get('ribbonOn') === true);
   await onTray(QUIT_ID, w.app);
 });
 
-test('100 AC5: no remembered place: the top-right corner of the display the main window is on', async () => {
-  const w = await initMini();
-  w.main.current = { ...st(false), screenId: 2 }; // the main window is on the side display
+test('Ribbon AC2: its window opens with the Ribbon id and options on /?shell=mac&view=ribbon with the settings and width, then floats on every Space, taking clicks', async () => {
+  const w = await initRibbon();
   w.log.length = 0;
-  await onMenu(MINI_MODE_ID, w.app);
-  await settle();
-  expect(miniOpens(w.log)).toEqual([['win.open', 'mini', miniWindow(8766, { x: 1728 + 2560 - 332 - 20, y: -200 + 20 })]]);
-  await onTray(QUIT_ID, w.app);
-});
-
-test('100 AC5: a remembered place on the last display wins, kept inside its visible frame; leaving remembers it, and it comes back there', async () => {
-  const w = await initMini({ miniMode: true, deskWidgetPlaces: { last: 'MAIN-UUID', spots: { 'MAIN-UUID': { x: 5000, y: 300 } } } });
-  expect(miniOpens(w.log)[0]).toEqual(['win.open', 'mini', miniWindow(8766, { x: 1728 - 332, y: 300 })]);
-  w.main.current = { ...st(false), x: 400, y: 500, width: 332, local: { x: 400, y: 500 }, screenId: 1 };
-  await onMenu(MINI_MODE_ID, w.app);
-  await settle();
-  expect(w.store.get('deskWidgetPlaces')).toEqual({ last: 'MAIN-UUID', spots: { 'MAIN-UUID': { x: 400, y: 500, width: 332 } } });
-  w.main.current = { ...st(false), screenId: 2 }; // the main window moved to the side display: the last display still wins
-  w.log.length = 0;
-  await onMenu(MINI_MODE_ID, w.app);
-  await settle();
-  expect(miniOpens(w.log)[0]).toEqual(['win.open', 'mini', miniWindow(8766, { x: 400, y: 500 })]);
-  await onTray(QUIT_ID, w.app);
-});
-
-test("100 AC5: the mini page fits the window to its glass, and the window's spot is remembered", async () => {
-  const w = await initMini({ miniMode: true });
-  w.main.current = { ...st(false), local: { x: 1300, y: 60 }, screenId: 1 };
-  w.log.length = 0;
-  expect(await api.fitWidget({ width: 332, height: 158 }, w.app, MINI_META)).toBe(true);
-  expect(w.log[0]).toEqual(['mini.setSize', 332, 158]);
-  expect(w.store.get('deskWidgetPlaces')).toEqual({ last: 'MAIN-UUID', spots: { 'MAIN-UUID': { x: 1300, y: 60, width: 332 } } });
-  // the same spot and width again: nothing more is written
-  w.log.length = 0;
-  await fitWidget({ width: 332, height: 160 }, w.app, MINI_META);
-  expect(w.log.filter((e) => e[0] === 'store.set')).toEqual([]);
-  await onTray(QUIT_ID, w.app);
-});
-
-// ---- a resizable mini view (104) ----
-
-/** A short display (a small external screen): its visible height caps the mini view below 720. */
-const SHORT_SCREEN = { id: 3, uid: 'SHORT-UUID', primary: false, x: -1024, y: 0, width: 1024, height: 520, visible: { x: -1024, y: 0, width: 1024, height: 520 } };
-/** The mini window's state: at `local` on display `screenId`, `width` x `height`. */
-const miniAt = (screenId: number, local: { x: number; y: number }, width: number, height = 158): MacWinState => ({ ...st(false), x: local.x, y: local.y, width, height, outer: { width, height }, local, screenId });
-const setSizes = (log: unknown[][]): unknown[][] => log.filter((e) => e[0] === 'mini.setSize');
-const placeWrites = (log: unknown[][]): unknown[][] => log.filter((e) => e[0] === 'store.set' && e[1] === 'deskWidgetPlaces');
-
-test('104 AC1: once open, the mini window has a minimum size of 240 wide', async () => {
-  const w = await initMini();
-  w.log.length = 0;
-  await onMenu(MINI_MODE_ID, w.app);
-  await settle();
-  expect(w.log).toContainEqual(['mini.setMinSize', 240, 48]);
-  expect(at(w.log, 'win.open')).toBeLessThan(at(w.log, 'mini.setMinSize'));
-  await onTray(QUIT_ID, w.app);
-});
-
-test('104 AC1, AC2: fitWidget sets the window to the width and the height capped by its display; a drag that changed the height settles back', async () => {
-  const w = await initMini({ miniMode: true });
-  w.app.screens = async () => [MAIN_SCREEN, SIDE_SCREEN, SHORT_SCREEN];
-  // on the main display (visible 1092 tall): the cap is 720
-  w.main.current = miniAt(1, { x: 40, y: 60 }, 332);
-  w.log.length = 0;
-  expect(await fitWidget({ width: 480, height: 300 }, w.app, MINI_META)).toBe(true);
-  expect(await fitWidget({ width: 480, height: 720 }, w.app, MINI_META)).toBe(true);
-  // on a short display (visible 520 tall): the cap is 520 - 2 * 20
-  w.main.current = miniAt(3, { x: 40, y: 60 }, 480);
-  expect(await fitWidget({ width: 480, height: 700 }, w.app, MINI_META)).toBe(true);
-  // a hand drag left the window 900 tall: the page's fit sets it back to its content
-  w.main.current = miniAt(1, { x: 40, y: 60 }, 480, 900);
-  expect(await fitWidget({ width: 480, height: 158 }, w.app, MINI_META)).toBe(true);
-  // no state to read: the plain bound caps it
-  w.main.current = 'fail';
-  await logging(async () => expect(await fitWidget({ width: 300, height: 720 }, w.app, MINI_META)).toBe(true));
-  expect(setSizes(w.log)).toEqual([
-    ['mini.setSize', 480, 300],
-    ['mini.setSize', 480, 720],
-    ['mini.setSize', 480, 480],
-    ['mini.setSize', 480, 158],
-    ['mini.setSize', 300, 720],
+  await onMenu(RIBBON_ID, w.app);
+  expect(ribbonOpens(w.log)).toEqual([['win.open', 'ribbon', ribbonWindow(8766, query(ribbonWidth(MAIN_SCREEN)))]]);
+  const opts = ribbonOpens(w.log)[0]?.[2];
+  expect(opts).toMatchObject({ page: `http://127.0.0.1:8766/?shell=mac&view=ribbon&style=capsules&align=center&edge=top&width=${1728 - 24}`, show: false, chrome: { frame: false, windowControls: [], transparent: true, panel: true, acceptsFirstMouse: true } });
+  const o = at(w.log, 'win.open');
+  expect(w.log.slice(o + 1, o + 4)).toEqual([
+    ['ribbon.level', 'floating'],
+    ['ribbon.allSpaces', true],
+    ['ribbon.clickThrough', false],
   ]);
   await onTray(QUIT_ID, w.app);
+  // the stored settings go in the query
+  const styled = await initRibbon({ ribbonOn: true, ribbonStyle: 'bare', ribbonAlign: 'right', ribbonEdge: 'bottom' });
+  expect(ribbonOpens(styled.log)).toEqual([['win.open', 'ribbon', ribbonWindow(8766, query(ribbonWidth(MAIN_SCREEN), { style: 'bare', align: 'right', edge: 'bottom' }))]]);
+  await onTray(QUIT_ID, styled.app);
 });
 
-test('104 AC7: a fit whose width or place changed writes the places; a fit that changed nothing writes nothing', async () => {
-  const w = await initMini({ miniMode: true });
-  w.main.current = miniAt(1, { x: 40, y: 60 }, 332);
+test('Ribbon AC2: a valid fitRibbon sizes, places, and shows the window; { width: 0, height: 0 } hides it', async () => {
+  const w = await initRibbon({ ribbonOn: true });
   w.log.length = 0;
-  await fitWidget({ width: 332, height: 158 }, w.app, MINI_META);
-  expect(placeWrites(w.log)).toEqual([['store.set', 'deskWidgetPlaces', { last: 'MAIN-UUID', spots: { 'MAIN-UUID': { x: 40, y: 60, width: 332 } } }]]);
-  // the same width and place, a new height: nothing is written
+  expect(await api.fitRibbon({ width: 400, height: 34 }, w.app, RIBBON_META)).toBe(true);
+  const at400 = ribbonPlacement(MAIN_SCREEN, 'top', 'center', { width: 400, height: 34 });
+  expect(w.log).toEqual([
+    ['ribbon.setSize', 400, 34],
+    ['ribbon.setPosition', at400.x, at400.y],
+    ['ribbon.show'],
+  ]);
+  expect(at400).toEqual({ x: (1728 - 400) / 2, y: 25 + 4 });
+  // a resize: the midpoint stays put
   w.log.length = 0;
-  await fitWidget({ width: 332, height: 200 }, w.app, MINI_META);
-  expect(placeWrites(w.log)).toEqual([]);
-  // a new width at the same place: written
+  expect(await fitRibbon({ width: 520, height: 34 }, w.app, RIBBON_META)).toBe(true);
+  expect(w.log).toEqual([
+    ['ribbon.setSize', 520, 34],
+    ['ribbon.setPosition', at400.x - 60, at400.y],
+    ['ribbon.show'],
+  ]);
   w.log.length = 0;
-  await fitWidget({ width: 500, height: 200 }, w.app, MINI_META);
-  expect(placeWrites(w.log)).toEqual([['store.set', 'deskWidgetPlaces', { last: 'MAIN-UUID', spots: { 'MAIN-UUID': { x: 40, y: 60, width: 500 } } }]]);
-  // a new place at the same width: written
-  w.main.current = miniAt(1, { x: 90, y: 60 }, 500);
-  w.log.length = 0;
-  await fitWidget({ width: 500, height: 200 }, w.app, MINI_META);
-  expect(placeWrites(w.log)).toEqual([['store.set', 'deskWidgetPlaces', { last: 'MAIN-UUID', spots: { 'MAIN-UUID': { x: 90, y: 60, width: 500 } } }]]);
+  expect(await fitRibbon({ width: 0, height: 0 }, w.app, RIBBON_META)).toBe(true);
+  expect(w.log).toEqual([['ribbon.hide', { app: false }]]);
+  expect(mainMoves(w.log)).toEqual([]);
   await onTray(QUIT_ID, w.app);
 });
 
-test('104 AC7: the mini window opens at the width and place remembered on its display', async () => {
-  const w = await initMini({ miniMode: true, deskWidgetPlaces: { last: 'MAIN-UUID', spots: { 'MAIN-UUID': { x: 40, y: 60, width: 500 } } } });
-  expect(miniOpens(w.log)).toEqual([['win.open', 'mini', miniWindow(8766, { x: 40, y: 60 }, 500)]]);
-  expect(miniOpens(w.log)[0]?.[2]).toMatchObject({ size: '500x64' });
-  // a spot stored before 104 (no width) opens at 332
-  const old = await initMini({ miniMode: true, deskWidgetPlaces: { last: 'MAIN-UUID', spots: { 'MAIN-UUID': { x: 40, y: 60 } } } });
-  expect(miniOpens(old.log)).toEqual([['win.open', 'mini', miniWindow(8766, { x: 40, y: 60 }, 332)]]);
+test('Ribbon AC2: a malformed fitRibbon, or one from any other window, changes nothing', async () => {
+  const w = await initRibbon({ ribbonOn: true });
+  w.log.length = 0;
+  for (const meta of [MAIN_META, { window: 'mini' }, { window: 'settings' }, { window: 'about' }, {}, null, undefined, 'ribbon']) {
+    expect({ meta, ok: await fitRibbon({ width: 400, height: 34 }, w.app, meta) }).toEqual({ meta, ok: false });
+    expect({ meta, ok: await api.fitRibbon({ width: 0, height: 0 }, w.app, meta) }).toEqual({ meta, ok: false });
+  }
+  for (const bad of [null, {}, { width: 400 }, { width: 400, height: 34, x: 0 }, { width: 400.5, height: 34 }, { width: 0, height: 34 }, { width: -1, height: 34 }, { width: '400', height: 34 }, [400, 34]]) {
+    expect({ bad, ok: await fitRibbon(bad, w.app, RIBBON_META) }).toEqual({ bad, ok: false });
+  }
+  expect(w.log).toEqual([]);
   await onTray(QUIT_ID, w.app);
-  await onTray(QUIT_ID, old.app);
+  // with the Ribbon off, a late fit from its page changes nothing either
+  const off = await initRibbon();
+  off.log.length = 0;
+  expect(await fitRibbon({ width: 400, height: 34 }, off.app, RIBBON_META)).toBe(false);
+  expect(off.log).toEqual([]);
+  await onTray(QUIT_ID, off.app);
 });
 
-test('104 AC7: leaving mini mode and a relaunch bring it back at the same width on that display; another display keeps its own', async () => {
-  const w = await initMini({ miniMode: true });
-  // resized to 500 on the main display, then moved to the side display and resized to 260 there
-  w.main.current = miniAt(1, { x: 40, y: 60 }, 500);
-  await fitWidget({ width: 500, height: 158 }, w.app, MINI_META);
-  w.main.current = miniAt(2, { x: 100, y: 300 }, 260);
-  await fitWidget({ width: 260, height: 158 }, w.app, MINI_META);
-  // back on the main display, then left there
-  w.main.current = miniAt(1, { x: 40, y: 60 }, 500);
-  await fitWidget({ width: 500, height: 158 }, w.app, MINI_META);
-  await onMenu(MINI_MODE_ID, w.app);
-  await settle();
-  const saved = w.store.get('deskWidgetPlaces');
-  const spots = { 'SIDE-UUID': { x: 100, y: 300, width: 260 }, 'MAIN-UUID': { x: 40, y: 60, width: 500 } };
-  expect(saved).toEqual({ last: 'MAIN-UUID', spots });
-  // entering again in this launch: the same width there
+test("Ribbon AC4: turned on, it goes to foregroundScreen()'s display and stores its uid; at relaunch it uses the stored display", async () => {
+  const w = await initRibbon();
+  w.displays.front = SIDE_SCREEN;
   w.log.length = 0;
-  await onMenu(MINI_MODE_ID, w.app);
-  await settle();
-  expect(miniOpens(w.log)).toEqual([['win.open', 'mini', miniWindow(8766, { x: 40, y: 60 }, 500)]]);
+  await onMenu(RIBBON_ID, w.app);
+  expect(w.log).toContainEqual(['foregroundScreen']);
+  expect(w.store.get('ribbonDisplay')).toBe('SIDE-UUID');
+  expect(ribbonOpens(w.log)).toEqual([['win.open', 'ribbon', ribbonWindow(8766, query(ribbonWidth(SIDE_SCREEN)))]]);
+  w.log.length = 0;
+  await fitRibbon({ width: 400, height: 34 }, w.app, RIBBON_META);
+  const onSide = ribbonPlacement(SIDE_SCREEN, 'top', 'center', { width: 400, height: 34 });
+  expect(w.log).toContainEqual(['ribbon.setPosition', onSide.x, onSide.y]);
+  expect(onSide).toEqual({ x: 1728 + (2560 - 400) / 2, y: -200 + 4 });
   await onTray(QUIT_ID, w.app);
-  // a relaunch with what was stored: the same width on the main display
-  const again = await initMini({ miniMode: true, deskWidgetPlaces: saved });
-  expect(miniOpens(again.log)).toEqual([['win.open', 'mini', miniWindow(8766, { x: 40, y: 60 }, 500)]]);
+  // relaunch: the stored display, though another one is frontmost now
+  const again = await initRibbon({ ribbonOn: true, ribbonDisplay: 'SIDE-UUID' });
+  expect(again.log).not.toContainEqual(['foregroundScreen']);
+  expect(ribbonOpens(again.log)).toEqual([['win.open', 'ribbon', ribbonWindow(8766, query(ribbonWidth(SIDE_SCREEN)))]]);
+  expect(again.store.get('ribbonDisplay')).toBe('SIDE-UUID');
   await onTray(QUIT_ID, again.app);
-  // left on the side display instead: it comes back there at its own width
-  const side = await initMini({ miniMode: true, deskWidgetPlaces: { last: 'SIDE-UUID', spots } });
-  expect(miniOpens(side.log)).toEqual([['win.open', 'mini', miniWindow(8766, { x: 1728 + 100, y: -200 + 300 }, 260)]]);
-  await onTray(QUIT_ID, side.app);
+  // launched with it on and no display stored: the frontmost one, stored
+  const first = await initRibbon({ ribbonOn: true }, true, (r) => {
+    r.displays.front = SIDE_SCREEN;
+  });
+  expect(first.log).toContainEqual(['foregroundScreen']);
+  expect(first.store.get('ribbonDisplay')).toBe('SIDE-UUID');
+  await onTray(QUIT_ID, first.app);
 });
 
-test('100 AC7: whatever deskWidget is stored, there is no desk widget: no item, no window, no desktop level, no push, no setting', async () => {
-  for (const v of [true, false, 'yes']) {
-    const w = await initMini({ deskWidget: v });
-    expect(windowItems(w.log).some((i) => typeof i === 'object' && i !== null && (Reflect.get(i, 'id') === 'deskwidget' || Reflect.get(i, 'label') === 'Desk Widget'))).toBe(false);
-    expect((w.trays.at(-1)?.menu ?? []).some((i) => 'id' in i && (i.id === 'deskwidget' || i.label === 'Desk Widget'))).toBe(false);
+test('Ribbon AC4: turning it on again takes the frontmost display again (it never follows focus in between)', async () => {
+  const w = await initRibbon({ ribbonOn: true, ribbonDisplay: 'MAIN-UUID' });
+  w.displays.front = SIDE_SCREEN;
+  w.log.length = 0;
+  await fitRibbon({ width: 400, height: 34 }, w.app, RIBBON_META);
+  expect(w.log).not.toContainEqual(['foregroundScreen']); // focus moved: the Ribbon stays
+  await onMenu(RIBBON_ID, w.app); // off
+  await onMenu(RIBBON_ID, w.app); // on: the frontmost display now
+  expect(w.store.get('ribbonDisplay')).toBe('SIDE-UUID');
+  await onTray(QUIT_ID, w.app);
+});
+
+test('Ribbon AC4: Move to display lists every connected display with the current one checked, and moves it there (stored, re-placed, the new width pushed)', async () => {
+  const w = await initRibbon({ ribbonOn: true, ribbonDisplay: 'MAIN-UUID' });
+  await fitRibbon({ width: 400, height: 34 }, w.app, RIBBON_META);
+  w.log.length = 0;
+  await showJobMenu({}, w.app, RIBBON_META);
+  const items = w.log.filter((e) => e[0] === 'menu.setContext').at(-1)?.[1];
+  const move = Array.isArray(items) ? items.find((i: unknown) => typeof i === 'object' && i !== null && Reflect.get(i, 'label') === 'Move to display') : undefined;
+  expect(move?.submenu).toEqual([
+    { id: 'ribbon-menu:display:MAIN-UUID', label: 'Built-in Retina Display', checked: true },
+    { id: 'ribbon-menu:display:SIDE-UUID', label: 'Studio Display', checked: false },
+  ]);
+  w.log.length = 0;
+  await onContextMenu('ribbon-menu:display:SIDE-UUID', w.app);
+  expect(w.store.get('ribbonDisplay')).toBe('SIDE-UUID');
+  const onSide = ribbonPlacement(SIDE_SCREEN, 'top', 'center', { width: 400, height: 34 });
+  expect(w.log).toContainEqual(['ribbon.setPosition', onSide.x, onSide.y]);
+  expect(ribbonPushes(w.log)).toEqual([{ style: 'capsules', align: 'center', edge: 'top', width: ribbonWidth(SIDE_SCREEN) }]);
+  // a display that isn't connected moves nothing
+  w.log.length = 0;
+  await runRibbonItem('ribbon-menu:display:GONE-UUID', w.app);
+  expect(w.store.get('ribbonDisplay')).toBe('SIDE-UUID');
+  expect(w.log.filter((e) => e[0] !== 'store.set')).toEqual([]);
+  await onTray(QUIT_ID, w.app);
+});
+
+test('Ribbon AC4: when its display disconnects it moves to the main display, and returns when it reconnects; each move re-places it and pushes the new width', async () => {
+  const w = await initRibbon({ ribbonOn: true, ribbonDisplay: 'SIDE-UUID' });
+  await fitRibbon({ width: 400, height: 34 }, w.app, RIBBON_META);
+  // unplugged
+  w.displays.list = [MAIN_SCREEN];
+  w.log.length = 0;
+  await onSystem('screens', null, w.app);
+  const onMain = ribbonPlacement(MAIN_SCREEN, 'top', 'center', { width: 400, height: 34 });
+  expect(w.log).toContainEqual(['ribbon.setPosition', onMain.x, onMain.y]);
+  expect(ribbonPushes(w.log)).toEqual([{ style: 'capsules', align: 'center', edge: 'top', width: ribbonWidth(MAIN_SCREEN) }]);
+  expect(w.store.get('ribbonDisplay')).toBe('SIDE-UUID'); // remembered, to come back to
+  // plugged back in
+  w.displays.list = [MAIN_SCREEN, SIDE_SCREEN];
+  w.log.length = 0;
+  await onSystem('screens', null, w.app);
+  const onSide = ribbonPlacement(SIDE_SCREEN, 'top', 'center', { width: 400, height: 34 });
+  expect(w.log).toContainEqual(['ribbon.setPosition', onSide.x, onSide.y]);
+  expect(ribbonPushes(w.log)).toEqual([{ style: 'capsules', align: 'center', edge: 'top', width: ribbonWidth(SIDE_SCREEN) }]);
+  expect(mainMoves(w.log)).toEqual([]);
+  // any other system event, or the Ribbon off: nothing moves
+  w.log.length = 0;
+  await onSystem('theme', 'dark', w.app);
+  expect(w.log).toEqual([]);
+  await onMenu(RIBBON_ID, w.app);
+  w.log.length = 0;
+  await onSystem('screens', null, w.app);
+  expect(w.log).toEqual([]);
+  await onTray(QUIT_ID, w.app);
+});
+
+test('Ribbon AC5: a Style, Align, or Edge change in the Settings window is validated, stored, pushed to the Ribbon page as exactly { style, align, edge, width }, and re-places the window', async () => {
+  const w = await initRibbon({ ribbonOn: true, ribbonDisplay: 'MAIN-UUID' });
+  await fitRibbon({ width: 400, height: 34 }, w.app, RIBBON_META);
+  w.log.length = 0;
+  const after = await setSetting({ key: 'ribbonEdge', value: 'bottom' }, w.app, SETTINGS_META);
+  expect(after).toMatchObject({ ribbonStyle: 'capsules', ribbonAlign: 'center', ribbonEdge: 'bottom' });
+  expect(w.store.get('ribbonEdge')).toBe('bottom');
+  const pushes = ribbonPushes(w.log);
+  expect(pushes).toEqual([{ style: 'capsules', align: 'center', edge: 'bottom', width: ribbonWidth(MAIN_SCREEN) }]);
+  expect(Object.keys(Object(pushes[0])).sort()).toEqual(['align', 'edge', 'style', 'width']);
+  const bottom = ribbonPlacement(MAIN_SCREEN, 'bottom', 'center', { width: 400, height: 34 });
+  expect(w.log).toContainEqual(['ribbon.setPosition', bottom.x, bottom.y]);
+  expect(bottom.y).toBe(25 + 1022 - 4 - 34); // just above the Dock
+  w.log.length = 0;
+  await setSetting({ key: 'ribbonAlign', value: 'left' }, w.app, SETTINGS_META);
+  expect(w.log).toContainEqual(['ribbon.setPosition', 12, bottom.y]);
+  await setSetting({ key: 'ribbonStyle', value: 'bare' }, w.app, SETTINGS_META);
+  expect(ribbonPushes(w.log).at(-1)).toEqual({ style: 'bare', align: 'left', edge: 'bottom', width: ribbonWidth(MAIN_SCREEN) });
+  expect(await getSettings(w.app, SETTINGS_META)).toMatchObject({ ribbonStyle: 'bare', ribbonAlign: 'left', ribbonEdge: 'bottom' });
+  // the Ribbon menu shows them checked
+  w.log.length = 0;
+  await showJobMenu(null, w.app, RIBBON_META);
+  const items = w.log.filter((e) => e[0] === 'menu.setContext').at(-1)?.[1];
+  const checked = (label: string): unknown => {
+    const sub = Array.isArray(items) ? items.find((i: unknown) => typeof i === 'object' && i !== null && Reflect.get(i, 'label') === label)?.submenu : undefined;
+    return Array.isArray(sub) ? sub.filter((i: { checked?: boolean }) => i.checked === true).map((i: { label?: string }) => i.label) : null;
+  };
+  expect([checked('Style'), checked('Align'), checked('Edge')]).toEqual([['Bare'], ['Left'], ['Bottom']]);
+  // a value it isn't, or the same value again, changes nothing
+  w.log.length = 0;
+  for (const bad of [{ key: 'ribbonEdge', value: 'left' }, { key: 'ribbonStyle', value: 'Bare' }, { key: 'ribbonAlign', value: 'middle' }]) expect(await setSetting(bad, w.app, SETTINGS_META)).toBeNull();
+  await setSetting({ key: 'ribbonStyle', value: 'bare' }, w.app, SETTINGS_META);
+  expect(w.log.filter((e) => e[0] !== 'store.set' || e[1] !== 't3Handoff')).toEqual([]);
+  expect(mainMoves(w.log)).toEqual([]);
+  await onTray(QUIT_ID, w.app);
+});
+
+test('Ribbon AC5: a choice in the Ribbon menu is stored, pushed (the Settings window hears it), and shown in the Settings snapshot', async () => {
+  const w = await initRibbon({ ribbonOn: true, ribbonDisplay: 'MAIN-UUID' });
+  await fitRibbon({ width: 400, height: 34 }, w.app, RIBBON_META);
+  w.log.length = 0;
+  await onContextMenu('ribbon-menu:align:right', w.app);
+  await onContextMenu('ribbon-menu:style:bare', w.app);
+  await onContextMenu('ribbon-menu:edge:bottom', w.app);
+  expect([w.store.get('ribbonAlign'), w.store.get('ribbonStyle'), w.store.get('ribbonEdge')]).toEqual(['right', 'bare', 'bottom']);
+  expect(ribbonPushes(w.log)).toEqual([
+    { style: 'capsules', align: 'right', edge: 'top', width: ribbonWidth(MAIN_SCREEN) },
+    { style: 'bare', align: 'right', edge: 'top', width: ribbonWidth(MAIN_SCREEN) },
+    { style: 'bare', align: 'right', edge: 'bottom', width: ribbonWidth(MAIN_SCREEN) },
+  ]);
+  const right = ribbonPlacement(MAIN_SCREEN, 'bottom', 'right', { width: 400, height: 34 });
+  expect(w.log.filter((e) => e[0] === 'ribbon.setPosition').at(-1)).toEqual(['ribbon.setPosition', right.x, right.y]);
+  expect(right.x + 400).toBe(1728 - 12);
+  expect(await getSettings(w.app, SETTINGS_META)).toMatchObject({ ribbonStyle: 'bare', ribbonAlign: 'right', ribbonEdge: 'bottom' });
+  // a malformed item id changes nothing
+  w.log.length = 0;
+  await onContextMenu('ribbon-menu:edge:left', w.app);
+  await runRibbonItem('ribbon-menu:style:Bare', w.app);
+  expect(w.log).toEqual([]);
+  await onTray(QUIT_ID, w.app);
+  // and at relaunch the choices are back
+  const again = await initRibbon({ ribbonOn: true, ribbonStyle: 'bare', ribbonAlign: 'right', ribbonEdge: 'bottom' });
+  expect(await getSettings(again.app, SETTINGS_META)).toMatchObject({ ribbonStyle: 'bare', ribbonAlign: 'right', ribbonEdge: 'bottom' });
+  await onTray(QUIT_ID, again.app);
+});
+
+/** The main window hidden (closed), minimized, or shown. */
+const MAIN_STATES: Array<{ name: string; state: MacWinState; restore: boolean }> = [
+  { name: 'hidden', state: st(false, false, false), restore: false },
+  { name: 'minimized', state: st(true, false, true), restore: true },
+  { name: 'shown', state: st(false, false, true), restore: false },
+];
+/** The main window shown (restored first when minimized), as `bringBackAction` says, then shown. */
+const shownMain = (restore: boolean): unknown[][] => (restore ? [['main.restore'], ['main.show']] : [['main.show']]);
+
+test("Ribbon AC6: openJob, openProject, a thread-less openThread, and showAndon show the main window (restored when minimized) and push openjob or openproject; none hides it", async () => {
+  const job = { project: PID, job: MENU_JOB };
+  for (const m of MAIN_STATES) {
+    const w = await initRibbon({ ribbonOn: true });
+    w.main.current = m.state;
+    const name = m.name;
+    w.log.length = 0;
+    expect(await api.openJob(job, w.app, RIBBON_META)).toBe(true);
+    expect({ name, log: w.log }).toEqual({ name, log: [...shownMain(m.restore), ['main.push', 'openjob', { project: PID, id: MENU_JOB }]] });
+    w.log.length = 0;
+    expect(await api.openProject({ project: PID }, w.app, RIBBON_META)).toBe(true);
+    expect({ name, log: w.log }).toEqual({ name, log: [...shownMain(m.restore), ['main.push', 'openproject', { project: PID }]] });
+    w.log.length = 0;
+    const noThread = jobHost({ board: { jobs: [{ id: MENU_JOB, stage: 'needs-human' }] } });
+    expect(await openThread(job, w.app, RIBBON_META, noThread.host)).toBe(true);
+    expect({ name, log: w.log }).toEqual({ name, log: [...shownMain(m.restore), ['main.push', 'openjob', { project: PID, id: MENU_JOB }]] });
+    for (const params of [null, {}, undefined]) {
+      w.log.length = 0;
+      expect(await api.showAndon(params, w.app, RIBBON_META)).toBe(true);
+      expect({ name, params, log: w.log }).toEqual({ name, params, log: shownMain(m.restore) });
+    }
+    w.log.length = 0;
+    await onContextMenu('ribbon-menu:show', w.app); // the Ribbon menu's Show Andon
+    expect({ name, log: w.log }).toEqual({ name, log: shownMain(m.restore) });
+    await onTray(QUIT_ID, w.app);
+  }
+});
+
+test('Ribbon AC6: openThread for a job with a linked thread opens its T3 Code link and leaves the main window alone; with no thread found it opens the job instead', async () => {
+  const job = { project: PID, job: MENU_JOB };
+  const w = await initRibbon({ ribbonOn: true });
+  const c = jobApp();
+  c.app.window = w.app.window;
+  w.log.length = 0;
+  expect(await openThread(job, c.app, RIBBON_META, jobHost().host)).toBe(true);
+  expect(opened(c.log)).toEqual([LINK]);
+  expect(w.log).toEqual([]);
+  // no t3, no session, a job not on the board, an unlisted project, a failed fetch, or a link that doesn't open: openJob's behavior
+  const fallbacks: Array<{ name: string; host: JobMenuHost; app?: ReturnType<typeof jobApp>; params?: Record<string, string> }> = [
+    { name: 'no t3', host: jobHost({ t3: null }).host },
+    { name: 'no session', host: jobHost({ board: { jobs: [{ id: MENU_JOB, stage: 'needs-human', session: { app: 'other', environment: 'e', thread: 't' } }] } }).host },
+    { name: 'not on the board', host: jobHost({ board: { jobs: [] } }).host },
+    { name: 'unlisted project', host: jobHost().host, params: { project: 'cccccccccccc', job: MENU_JOB } },
+    { name: 'failed fetch', host: jobHost({ boardError: new Error('down') }).host },
+    { name: 'link refused', host: jobHost().host, app: jobApp({ open: 'false' }) },
+    { name: 'link threw', host: jobHost().host, app: jobApp({ open: new Error('no application') }) },
+  ];
+  for (const f of fallbacks) {
+    const a = f.app ?? jobApp();
+    a.app.window = w.app.window;
+    w.log.length = 0;
+    const params = f.params ?? job;
+    await logging(async () => expect(await openThread(params, a.app, RIBBON_META, f.host)).toBe(true));
+    expect({ name: f.name, log: w.log }).toEqual({ name: f.name, log: [['main.show'], ['main.push', 'openjob', { project: params.project, id: MENU_JOB }]] });
+  }
+  await onTray(QUIT_ID, w.app);
+});
+
+test('Ribbon AC6: from any other window, or with malformed params, the Ribbon methods do nothing', async () => {
+  const w = await initRibbon({ ribbonOn: true });
+  w.log.length = 0;
+  const job = { project: PID, job: MENU_JOB };
+  for (const meta of [MAIN_META, { window: 'mini' }, { window: 'settings' }, { window: 'about' }, {}, null, undefined, 'ribbon']) {
+    expect({ meta, ok: await openJob(job, w.app, meta) }).toEqual({ meta, ok: false });
+    expect({ meta, ok: await openThread(job, w.app, meta, jobHost().host) }).toEqual({ meta, ok: false });
+    expect({ meta, ok: await openProject({ project: PID }, w.app, meta) }).toEqual({ meta, ok: false });
+    expect({ meta, ok: await showAndon({}, w.app, meta) }).toEqual({ meta, ok: false });
+    expect({ meta, ok: await api.showAndon(null, w.app, meta) }).toEqual({ meta, ok: false });
+  }
+  for (const bad of [null, {}, { project: PID }, { project: PID, job: 'nope' }, { project: 'factory', job: '092-x' }, { ...job, extra: 1 }, { ...job, thread: 'thread-A' }, [job]]) {
+    expect({ bad, ok: await openJob(bad, w.app, RIBBON_META) }).toEqual({ bad, ok: false });
+    expect({ bad, ok: await openThread(bad, w.app, RIBBON_META, jobHost().host) }).toEqual({ bad, ok: false });
+  }
+  for (const bad of [null, {}, { project: 'factory' }, { project: PID, job: MENU_JOB }, { project: PID, extra: 1 }, [PID]]) {
+    expect({ bad, ok: await openProject(bad, w.app, RIBBON_META) }).toEqual({ bad, ok: false });
+  }
+  for (const bad of [[], 'x', { anything: 1 }, { on: true }]) expect({ bad, ok: await showAndon(bad, w.app, RIBBON_META) }).toEqual({ bad, ok: false });
+  expect(w.log).toEqual([]);
+  await onTray(QUIT_ID, w.app);
+});
+
+test('Ribbon AC6: the tray click, Show Andon, and ⌘0 show the main window with the Ribbon on, and leave the Ribbon as it is', async () => {
+  for (const show of [(app: MacApp) => onTray(null, app), (app: MacApp) => onTray('show', app), (app: MacApp) => onMenu(SHOW_MAIN_ID, app)]) {
+    const w = await initRibbon({ ribbonOn: true });
+    w.log.length = 0;
+    await show(w.app);
+    expect(w.log.filter((e) => e[0] === 'main.show')).toHaveLength(1);
+    expect(w.log.some((e) => String(e[0]).startsWith('ribbon.') || e[0] === 'win.open')).toBe(false);
+    expect(w.store.get('ribbonOn')).toBe(true);
+    await onTray(QUIT_ID, w.app);
+  }
+});
+
+test('Ribbon AC7: whatever deskWidget or miniMode is stored, there is no desk widget or mini window: no item, no window, no desktop level, no setting', async () => {
+  for (const stored of [{ deskWidget: true }, { miniMode: true }, { deskWidget: 'yes', miniMode: 'yes' }]) {
+    const w = await initRibbon(stored);
+    for (const gone of ['deskwidget', 'minimode']) {
+      expect(windowItems(w.log).some((i) => typeof i === 'object' && i !== null && Reflect.get(i, 'id') === gone)).toBe(false);
+      expect((w.trays.at(-1)?.menu ?? []).some((i) => 'id' in i && i.id === gone)).toBe(false);
+    }
     expect(w.log.some((e) => e[0] === 'win.open')).toBe(false);
     expect(Object.keys((await getSettings(w.app, SETTINGS_META)) ?? {})).not.toContain('deskWidget');
     w.log.length = 0;
     await onMenu('deskwidget', w.app);
+    await onMenu('minimode', w.app);
     await onTray('deskwidget', w.app);
+    await onTray('minimode', w.app);
     expect(await setSetting({ key: 'deskWidget', value: true }, w.app, SETTINGS_META)).toBeNull();
-    // entering and leaving mini mode never touches the desktop level or pushes deskwidget
-    await onMenu(MINI_MODE_ID, w.app);
-    await onMenu(MINI_MODE_ID, w.app);
-    await settle();
+    expect(w.log).toEqual([]);
+    // turning the Ribbon on and off never touches the desktop level
+    await onMenu(RIBBON_ID, w.app);
+    await onMenu(RIBBON_ID, w.app);
     expect(w.log.some((e) => String(e[0]).endsWith('.level') && e[1] === 'desktop')).toBe(false);
-    expect(w.log.some((e) => e[1] === 'deskwidget')).toBe(false);
     await onTray(QUIT_ID, w.app);
   }
 });

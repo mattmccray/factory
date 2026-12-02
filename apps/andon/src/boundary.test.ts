@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { BACKEND_OUT, appVersion, bundleBackend } from '../build';
 import { CLOSE_ABOUT_METHOD, GET_ABOUT_METHOD } from './about';
-import { BACKLOG_EVENT, INSPECTOR_EVENT, MERGED_EVENT, MINI_QUERY, NEEDS_ME_EVENT, OPEN_JOB_EVENT, SETTLED_EVENT, SIDEBAR_EVENT, START_WORK_EVENT, STATUS_BAR_EVENT, WHATS_NEW_EVENT, miniUrl } from './appmenu';
+import { BACKLOG_EVENT, INSPECTOR_EVENT, MERGED_EVENT, NEEDS_ME_EVENT, OPEN_JOB_EVENT, OPEN_PROJECT_EVENT, RIBBON_QUERY, SETTLED_EVENT, SIDEBAR_EVENT, START_WORK_EVENT, STATUS_BAR_EVENT, WHATS_NEW_EVENT, ribbonUrl } from './appmenu';
 import { DEFAULT_PORT, pageUrl } from './autostart';
 import { PROJECT_MENU_METHOD } from './projectmenu';
 import { GET_SETTINGS_METHOD, SET_SETTING_METHOD, VIEW_STATE_METHOD } from './settings';
@@ -19,7 +19,7 @@ import { HAND_OFF_METHOD } from './handoff';
 import { EPIC_MENU_METHOD } from './epicmenu';
 import { JOB_MENU_METHOD } from './jobmenu';
 import { START_WORK_METHOD } from './startwork';
-import { ENTER_MINI_METHOD, FIT_WIDGET_METHOD, OPEN_JOB_METHOD, SHOW_ANDON_METHOD } from './widget';
+import { FIT_RIBBON_METHOD, OPEN_JOB_METHOD, OPEN_PROJECT_METHOD, OPEN_THREAD_METHOD, RIBBON_EVENT, SHOW_ANDON_METHOD } from './ribbon';
 import { isRecord } from './state';
 
 const appDir = join(import.meta.dir, '..');
@@ -46,7 +46,8 @@ const readJson = (path: string): Record<string, unknown> => {
 describe('AC5: the Mac app runs no contract, service, or UI code', () => {
   test('the scan sees the logic modules and the adapter', () => {
     expect(sources).toContain(ADAPTER);
-    for (const f of ['sse.ts', 'follow.ts', 'badge.ts', 'lantern.ts', 'notify.ts', 'autostart.ts', 'trayclick.ts', 'appmenu.ts', 'projectmenu.ts', 'settings.ts', 'handoff.ts', 'jobmenu.ts', 'about.ts', 'startwork.ts', 'noservice.ts', 'widget.ts']) expect(sources).toContain(f);
+    for (const f of ['sse.ts', 'follow.ts', 'badge.ts', 'lantern.ts', 'notify.ts', 'autostart.ts', 'trayclick.ts', 'appmenu.ts', 'projectmenu.ts', 'settings.ts', 'handoff.ts', 'jobmenu.ts', 'about.ts', 'startwork.ts', 'noservice.ts', 'ribbon.ts']) expect(sources).toContain(f);
+    expect(sources).not.toContain('widget.ts');
   });
 
   test('the import matcher flags @factory/*, the UI, and the service, not the Mac app itself', () => {
@@ -342,6 +343,8 @@ describe('AC6: tinyjs.json', () => {
           'event.inspector',
           'event.startwork',
           'event.openjob',
+          'event.openproject',
+          'event.ribbon',
           'projectMenu',
           'getSettings',
           'setSetting',
@@ -354,8 +357,9 @@ describe('AC6: tinyjs.json', () => {
           'epicMenu',
           'openJob',
           'showAndon',
-          'fitWidget',
-          'enterMini',
+          'fitRibbon',
+          'openThread',
+          'openProject',
         ],
       },
       about: 'menu',
@@ -450,18 +454,28 @@ describe('AC6: tinyjs.json', () => {
     // params), and `fitWidget` (the glass's height). No `win.*` entry is added: the widget's glass
     // drags through the existing `win.startDrag`.
     const DESK_WIDGET_EVENT = 'deskwidget';
+    const FIT_WIDGET_METHOD = 'fitWidget';
+    const ENTER_MINI_METHOD = 'enterMini';
     expect(OPEN_JOB_EVENT).toBe('openjob');
-    expect([OPEN_JOB_METHOD, SHOW_ANDON_METHOD, FIT_WIDGET_METHOD]).toEqual(['openJob', 'showAndon', 'fitWidget']);
+    expect([OPEN_JOB_METHOD, SHOW_ANDON_METHOD]).toEqual(['openJob', 'showAndon']);
     const atWork = after076.indexOf(`event.${START_WORK_EVENT}`) + 1;
     const after092 = [...after076.slice(0, atWork), `event.${DESK_WIDGET_EVENT}`, `event.${OPEN_JOB_EVENT}`, ...after076.slice(atWork), OPEN_JOB_METHOD, SHOW_ANDON_METHOD, FIT_WIDGET_METHOD];
     expect(after092.filter((e) => !after076.includes(String(e)))).toEqual(['event.deskwidget', 'event.openjob', 'openJob', 'showAndon', 'fitWidget']);
-    // Mini mode (100) retires the desk widget: `deskwidget` goes (no Settings checkbox follows the
-    // menus any more), and one page-callable method is added, `enterMini` (the main window's shrink
-    // button, no params, answered only for the main window). `openJob`, `showAndon`, and `fitWidget`
-    // now answer only the mini window.
-    expect(ENTER_MINI_METHOD).toBe('enterMini');
+    // Mini mode (100) retired the desk widget (`deskwidget` went) and added `enterMini`.
     const after100 = [...after092.filter((e) => e !== `event.${DESK_WIDGET_EVENT}`), ENTER_MINI_METHOD];
-    expect(cfg.api).toEqual({ disable: ['*'], enable: after100 });
+    // The Ribbon (andon-ribbon-window) retires mini mode: `fitWidget` and `enterMini` go; two pushed
+    // events are added after `openjob`, `openproject` (a project's name on the Ribbon: a request the
+    // main window's page checks, then selects the project) and `ribbon` (the Ribbon page's settings
+    // and allowed width); and three page-callable methods, each answered only for the Ribbon window:
+    // `fitRibbon` (its window's size), `openThread` (a project id and a job id), and `openProject` (a
+    // project id). `openJob` and `showAndon` now answer only the Ribbon window.
+    expect([OPEN_PROJECT_EVENT, RIBBON_EVENT]).toEqual(['openproject', 'ribbon']);
+    expect([FIT_RIBBON_METHOD, OPEN_THREAD_METHOD, OPEN_PROJECT_METHOD]).toEqual(['fitRibbon', 'openThread', 'openProject']);
+    const atJob = after100.indexOf(`event.${OPEN_JOB_EVENT}`) + 1;
+    const afterRibbon = [...after100.slice(0, atJob), `event.${OPEN_PROJECT_EVENT}`, `event.${RIBBON_EVENT}`, ...after100.slice(atJob).filter((e) => e !== FIT_WIDGET_METHOD && e !== ENTER_MINI_METHOD), FIT_RIBBON_METHOD, OPEN_THREAD_METHOD, OPEN_PROJECT_METHOD];
+    expect(afterRibbon.filter((e) => !after100.includes(String(e)))).toEqual(['event.openproject', 'event.ribbon', 'fitRibbon', 'openThread', 'openProject']);
+    expect(after100.filter((e) => !afterRibbon.includes(String(e)))).toEqual(['fitWidget', 'enterMini']);
+    expect(cfg.api).toEqual({ disable: ['*'], enable: afterRibbon });
     const enable = isRecord(cfg.api) && Array.isArray(cfg.api.enable) ? cfg.api.enable : [];
     const events = (list: readonly unknown[]): unknown[] => list.filter((e) => typeof e === 'string' && e.startsWith('event.'));
     const methods = (list: readonly unknown[]): unknown[] => list.filter((e) => typeof e === 'string' && !e.startsWith('event.') && !e.startsWith('win.'));
@@ -477,53 +491,52 @@ describe('AC6: tinyjs.json', () => {
     expect(after075.filter((e) => !after073.includes(String(e)))).toEqual([`event.${START_WORK_EVENT}`]);
     // 076: the 075 list plus exactly one method, epicMenu, and no event
     expect(after076.filter((e) => !after075.includes(String(e)))).toEqual([EPIC_MENU_METHOD]);
-    // 092: the 076 list plus the two events and the three methods above; 100: less deskwidget, plus enterMini
+    // 092: the 076 list plus the two events and the three methods above; 100: less deskwidget, plus
+    // enterMini; the Ribbon: less fitWidget and enterMini, plus two events and three methods
     expect(after076.every((e) => enable.includes(e))).toBe(true);
-    expect(enable).toHaveLength(after076.length + 5);
+    expect(enable).toHaveLength(after076.length + 8);
     expect(enable).not.toContain('event.deskwidget');
+    expect(enable).not.toContain('fitWidget');
+    expect(enable).not.toContain('enterMini');
     expect(enable).not.toContain('win.close');
     expect(enable.filter((e) => typeof e === 'string' && e.startsWith('win.'))).toEqual(['win.startDrag', 'win.zoom']);
-    expect(methods(enable)).toEqual([...methods(after059), 'setViewState', 'getAbout', 'startWork', 'closeAbout', 'epicMenu', 'openJob', 'showAndon', 'fitWidget', 'enterMini']);
-    expect(events(enable)).toEqual(['event.statusbar', 'event.whatsnew', ...viewEvents, 'event.startwork', 'event.openjob']);
+    expect(methods(enable)).toEqual([...methods(after059), 'setViewState', 'getAbout', 'startWork', 'closeAbout', 'epicMenu', 'openJob', 'showAndon', 'fitRibbon', 'openThread', 'openProject']);
+    expect(events(enable)).toEqual(['event.statusbar', 'event.whatsnew', ...viewEvents, 'event.startwork', 'event.openjob', 'event.openproject', 'event.ribbon']);
     expect(cfg.inject).toBeUndefined();
   });
 
-  test('the backend exports exactly those fourteen api methods: three more than after 076 (the mini view\'s), and enterMini (100)', () => {
+  test('the backend exports exactly those fifteen api methods: five more than after 076 (the Ribbon\'s)', () => {
     const adapter = readFileSync(join(import.meta.dir, ADAPTER), 'utf8');
     const block = /^export const api = \{\n([\s\S]*?)^\};$/m.exec(adapter)?.[1] ?? '';
     const before = [PROJECT_MENU_METHOD, GET_SETTINGS_METHOD, SET_SETTING_METHOD, HAND_OFF_METHOD, JOB_MENU_METHOD, VIEW_STATE_METHOD, GET_ABOUT_METHOD, START_WORK_METHOD, CLOSE_ABOUT_METHOD, EPIC_MENU_METHOD];
-    expect([...block.matchAll(/^  (\w+):/gm)].map((m) => m[1])).toEqual([...before, OPEN_JOB_METHOD, SHOW_ANDON_METHOD, FIT_WIDGET_METHOD, ENTER_MINI_METHOD]);
-    expect([...block.matchAll(/^  (\w+):/gm)].map((m) => m[1])).toEqual(['projectMenu', 'getSettings', 'setSetting', 'handOff', 'jobMenu', 'setViewState', 'getAbout', 'startWork', 'closeAbout', 'epicMenu', 'openJob', 'showAndon', 'fitWidget', 'enterMini']);
+    expect([...block.matchAll(/^  (\w+):/gm)].map((m) => m[1])).toEqual([...before, OPEN_JOB_METHOD, SHOW_ANDON_METHOD, FIT_RIBBON_METHOD, OPEN_THREAD_METHOD, OPEN_PROJECT_METHOD]);
+    expect([...block.matchAll(/^  (\w+):/gm)].map((m) => m[1])).toEqual(['projectMenu', 'getSettings', 'setSetting', 'handOff', 'jobMenu', 'setViewState', 'getAbout', 'startWork', 'closeAbout', 'epicMenu', 'openJob', 'showAndon', 'fitRibbon', 'openThread', 'openProject']);
   });
 
-  test('100 AC2: each mini view method checks the mini window first, enterMini the main window, and the pages call them by the same names', () => {
+  test('Ribbon AC2, AC6: each Ribbon method checks the Ribbon window first, and the page calls them by the same names', () => {
     const adapter = readFileSync(join(import.meta.dir, ADAPTER), 'utf8');
     const first = (fn: string): string | undefined => new RegExp(`export async function ${fn}\\([^)]*\\)[^{]*\\{\\n([^\\n]*)`).exec(adapter)?.[1]?.trim();
-    for (const fn of ['openJob', 'showAndon', 'fitWidget']) {
-      expect({ fn, first: first(fn) }).toEqual({ fn, first: 'if (!fromMiniWindow(meta)) return false;' });
+    for (const fn of ['openJob', 'showAndon', 'fitRibbon', 'openThread', 'openProject']) {
+      expect({ fn, first: first(fn) }).toEqual({ fn, first: 'if (!fromRibbonWindow(meta)) return false;' });
       expect(adapter).toContain(`  ${fn}: (params: unknown, app: MacApp, meta: unknown): Promise<boolean> => ${fn}(params, app, meta),`);
     }
-    expect(first('enterMini')).toBe('if (!fromMainWindow(meta)) return false;');
-    expect(adapter).toContain('  enterMini: (params: unknown, app: MacApp, meta: unknown): Promise<boolean> => enterMini(params, app, meta),');
-    expect(readFileSync(join(repoDir, 'apps', 'andon-ui', 'src', 'sidebar.ts'), 'utf8')).toContain(`export const ENTER_MINI_METHOD = '${ENTER_MINI_METHOD}';`);
-    // The page side is now the Ribbon's (andon-ribbon-page): it calls openJob and showAndon by the same
-    // names, and fitRibbon where the mini view called fitWidget (the Mac app's side is the Ribbon window's).
     const ui = readFileSync(join(repoDir, 'apps', 'andon-ui', 'src', 'ribbon.ts'), 'utf8');
     expect(ui).toContain(`export const OPEN_JOB_METHOD = '${OPEN_JOB_METHOD}';`);
     expect(ui).toContain(`export const SHOW_ANDON_METHOD = '${SHOW_ANDON_METHOD}';`);
-    expect(ui).toContain("export const FIT_RIBBON_METHOD = 'fitRibbon';");
-    expect(ui.includes(FIT_WIDGET_METHOD)).toBe(false);
+    expect(ui).toContain(`export const FIT_RIBBON_METHOD = '${FIT_RIBBON_METHOD}';`);
+    expect(ui).toContain(`export const OPEN_THREAD_METHOD = '${OPEN_THREAD_METHOD}';`);
+    expect(ui).toContain(`export const OPEN_PROJECT_METHOD = '${OPEN_PROJECT_METHOD}';`);
+    expect(ui).toContain(`export const RIBBON_EVENT = '${RIBBON_EVENT}';`);
   });
 
-  test('100 AC4: the mini window loads the UI\'s mini view from the service, the page the UI mounts for it', () => {
-    expect(miniUrl(DEFAULT_PORT)).toBe(`http://127.0.0.1:${DEFAULT_PORT}/?shell=mac&view=mini`);
-    expect(MINI_QUERY).toBe('?shell=mac&view=mini');
-    // The UI mounts the Ribbon (andon-ribbon-page) where it mounted the mini view; the mini window's
-    // URL is the Ribbon window's to change.
+  test('Ribbon AC2: the Ribbon window loads the UI\'s Ribbon view from the service, the page the UI mounts for it', () => {
+    expect(RIBBON_QUERY).toBe('?shell=mac&view=ribbon');
+    expect(ribbonUrl(DEFAULT_PORT, { style: 'capsules', align: 'center', edge: 'top', width: 800 }).startsWith(`http://127.0.0.1:${DEFAULT_PORT}/?shell=mac&view=ribbon&`)).toBe(true);
     const ui = readFileSync(join(repoDir, 'apps', 'andon-ui', 'src', 'sidebar.ts'), 'utf8');
     expect(ui.includes("view === 'ribbon'")).toBe(true);
     expect(ui.includes("view === 'mini'")).toBe(false);
-    expect(ui.includes("'widget'")).toBe(false);
+    const ribbon = readFileSync(join(repoDir, 'apps', 'andon-ui', 'src', 'ribbon.ts'), 'utf8');
+    for (const q of ["q.get('style')", "q.get('align')", "q.get('edge')", "q.get('width')"]) expect(ribbon).toContain(q);
     const main = readFileSync(join(repoDir, 'apps', 'andon-ui', 'main.ts'), 'utf8');
     expect(main.includes('Ribbon')).toBe(true);
     expect(main.includes('MiniView')).toBe(false);
@@ -533,9 +546,9 @@ describe('AC6: tinyjs.json', () => {
   test('076 AC3: epicMenu checks the main window first, and the page asks by the same method name', () => {
     const adapter = readFileSync(join(import.meta.dir, ADAPTER), 'utf8');
     const body = /export async function showEpicMenu\([^)]*\)[^{]*\{\n([^\n]*)/.exec(adapter)?.[1]?.trim();
-    expect(body).toBe('if (!fromMainWindow(meta) && !fromMiniWindow(meta)) return;'); // 100 AC3: the mini window too
+    expect(body).toBe('if (!fromMainWindow(meta) && !fromRibbonWindow(meta)) return;'); // Ribbon AC6: the Ribbon window too
     const job = /export async function showJobMenu\([^)]*\)[^{]*\{\n([^\n]*)/.exec(adapter)?.[1]?.trim();
-    expect(job).toBe('if (!fromMainWindow(meta) && !fromMiniWindow(meta)) return;');
+    expect(job).toBe('if (!fromMainWindow(meta) && !fromRibbonWindow(meta)) return;');
     expect(adapter).toContain('  jobMenu: (params: unknown, app: MacApp, meta: unknown): Promise<void> => showJobMenu(params, app, meta),');
     expect(adapter).toContain('  epicMenu: (params: unknown, app: MacApp, meta: unknown): Promise<void> => showEpicMenu(params, app, meta),');
     const ui = readFileSync(join(repoDir, 'apps', 'andon-ui', 'src', 'epicmenu.ts'), 'utf8');
@@ -579,7 +592,7 @@ describe('AC6: tinyjs.json', () => {
     expect(ui).toContain(`export const VIEW_STATE_METHOD = '${VIEW_STATE_METHOD}';`);
   });
 
-  test('the job menu takes the params, the app, and the meta (100: it answers only the main and mini windows), and the page asks by the same method name', () => {
+  test('the job menu takes the params, the app, and the meta (it answers only the main and Ribbon windows), and the page asks by the same method name', () => {
     const adapter = readFileSync(join(import.meta.dir, ADAPTER), 'utf8');
     expect(adapter).toContain('  jobMenu: (params: unknown, app: MacApp, meta: unknown): Promise<void> => showJobMenu(params, app, meta),');
     const ui = readFileSync(join(repoDir, 'apps', 'andon-ui', 'src', 'jobmenu.ts'), 'utf8');
@@ -650,18 +663,37 @@ test('the bundle is one self-contained ESM file with the repo fixed in, and no s
   expect(js).toMatch(/export\s*\{[^}]*\bonMenu\b/);
   expect(js).toMatch(/export\s*\{[^}]*\bonNavigate\b/);
   expect(js).toMatch(/export\s*\{[^}]*\bonContextMenu\b/);
+  expect(js).toMatch(/export\s*\{[^}]*\bonSystem\b/); // the Ribbon follows displays plugged and unplugged
   expect(js).toMatch(/export\s*\{[^}]*\bapi\b/);
 });
 
-test("100 AC8: decision 10 carries the approved mini mode amendment in place of the desk widget's", () => {
+test('Ribbon AC8: decision 10 carries the approved Ribbon amendment in place of the mini mode one', () => {
   const decisions = readFileSync(join(repoDir, 'docs', 'decisions.md'), 'utf8');
   const ten = decisions.slice(decisions.indexOf('10. **Andon architecture:**'), decisions.indexOf('\n11. '));
   expect(ten.length).toBeGreaterThan(0);
-  expect(ten).toContain("brief `factory/briefs/andon-mini-mode.md`");
+  expect(ten).toContain('brief `factory/briefs/andon-ribbon-window.md`');
+  expect(ten).toContain('2026-12-02');
   const flat = ten.replace(/\s+/g, ' ');
-  expect(flat).toContain('the desk widget is retired, and the Mac app\'s main window has a mini mode, a compact form of the board that floats above other windows on every Space, entered and left from the Window menu (⌘⇧M), the tray menu, and the window itself, and remembered across launches.');
-  expect(flat).toContain('Its view is a page of the Andon UI fed by the same `/events?settled=summary` stream as the board, so the Mac app stays thin and runs no contract code.');
+  expect(flat).toContain(
+    "mini mode is retired, and the Mac app has a Ribbon, a remembered toggle independent of the main window (Window → Ribbon, ⇧⌘R, and the tray menu): a transparent strip of job chips hugging the top or bottom edge of one display, floating on every Space and hidden when nothing runs, with its style, alignment, edge, and display as remembered settings. Its view is a page of the Andon UI fed by the same `/events?settled=summary` stream as the board, so the Mac app stays thin and runs no contract code.",
+  );
+  expect(flat).not.toContain("main window has a mini mode");
   expect(flat).not.toContain('desktop-level window');
+});
+
+test('Ribbon AC7: no mini window, Mini Mode item, ⇧⌘M, shrink button, enterMini, fitWidget, or MINI_/WIDGET_ placement code is left', () => {
+  const read = (dir: string): Array<{ file: string; text: string }> =>
+    readdirSync(dir, { recursive: true, encoding: 'utf8' })
+      .filter((f) => /\.(ts|svelte)$/.test(f) && !f.endsWith('.test.ts') && !f.includes('node_modules') && !f.startsWith('build'))
+      .sort()
+      .map((f) => ({ file: f, text: readFileSync(join(dir, f), 'utf8') }));
+  const files = [...read(join(appDir, 'src')), ...read(join(repoDir, 'apps', 'andon-ui', 'src'))];
+  expect(files.length).toBeGreaterThan(20);
+  const gone = /\bMINI_[A-Z_]+|\bWIDGET_(?:WIDTH|MIN_|MAX_|OPEN_|SIZE|MARGIN|PLACES)[A-Z_]*|\bminiWindow\b|\bMINI_WINDOW_ID\b|'mini'|\benterMini|\bENTER_MINI_METHOD\b|\bfitWidget\b|\bFIT_WIDGET\b|\bwidgetPlacement\b|\bwidgetHeightCap\b|Mini Mode|\bonshrink\b|deskWidgetPlaces/;
+  for (const { file, text } of files) expect({ file, hit: gone.exec(text)?.[0] ?? null }).toEqual({ file, hit: null });
+  const menus = readFileSync(join(appDir, 'src', 'appmenu.ts'), 'utf8');
+  expect(menus).not.toMatch(/key: 'M'|KEY_EQUIVALENT = 'M'/);
+  expect(existsSync(join(appDir, 'src', 'widget.ts'))).toBe(false);
 });
 
 test('100 AC7: no window is ever set to the desktop level', () => {
