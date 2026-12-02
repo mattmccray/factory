@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { WIDGET_MAX_HEIGHT, WIDGET_MIN_HEIGHT } from './appmenu';
+import { WIDGET_MAX_HEIGHT, WIDGET_MAX_WIDTH, WIDGET_MIN_HEIGHT, WIDGET_MIN_WIDTH } from './appmenu';
 import { ENTER_MINI_METHOD, FIT_WIDGET_METHOD, OPEN_JOB_METHOD, SHOW_ANDON_METHOD, fitRequest, fromMiniWindow, isProjectId, openJobPayload, openJobRequest } from './widget';
 
 describe('100 AC2: the mini view methods answer only the mini window', () => {
@@ -50,13 +50,32 @@ describe('092 AC7: the open-job request', () => {
   });
 });
 
-describe('092: the fit request', () => {
-  test('exactly a whole height within the bounds', () => {
-    expect(fitRequest({ height: WIDGET_MIN_HEIGHT })).toEqual({ height: WIDGET_MIN_HEIGHT });
-    expect(fitRequest({ height: WIDGET_MAX_HEIGHT })).toEqual({ height: WIDGET_MAX_HEIGHT });
-    expect(fitRequest({ height: 158 })).toEqual({ height: 158 });
-    for (const p of [null, {}, { height: WIDGET_MIN_HEIGHT - 1 }, { height: WIDGET_MAX_HEIGHT + 1 }, { height: 100.5 }, { height: '100' }, { height: Number.NaN }, { height: 100, x: 0 }, [100]]) {
-      expect({ p, req: fitRequest(p) }).toEqual({ p, req: null });
-    }
+describe('104 AC1: the fit request', () => {
+  test('the width bounds are 240–640', () => {
+    expect([WIDGET_MIN_WIDTH, WIDGET_MAX_WIDTH]).toEqual([240, 640]);
+  });
+
+  test('exactly a whole width within 240–640 and a whole height within the bounds', () => {
+    expect(fitRequest({ width: 332, height: WIDGET_MIN_HEIGHT })).toEqual({ width: 332, height: WIDGET_MIN_HEIGHT });
+    expect(fitRequest({ height: WIDGET_MAX_HEIGHT, width: WIDGET_MAX_WIDTH })).toEqual({ width: WIDGET_MAX_WIDTH, height: WIDGET_MAX_HEIGHT });
+    expect(fitRequest({ width: WIDGET_MIN_WIDTH, height: 158 })).toEqual({ width: WIDGET_MIN_WIDTH, height: 158 });
+    const bad: unknown[] = [
+      null,
+      {},
+      [332, 100],
+      { height: 158 }, // missing width (the fit before 104)
+      { width: 332 }, // missing height
+      { width: 332, height: 158, x: 0 }, // extra
+      { width: 332.5, height: 158 }, // fractional
+      { width: 332, height: 100.5 },
+      { width: WIDGET_MIN_WIDTH - 1, height: 158 }, // out of range
+      { width: WIDGET_MAX_WIDTH + 1, height: 158 },
+      { width: 332, height: WIDGET_MIN_HEIGHT - 1 },
+      { width: 332, height: WIDGET_MAX_HEIGHT + 1 },
+      { width: '332', height: 158 },
+      { width: 332, height: Number.NaN },
+      { width: Number.POSITIVE_INFINITY, height: 158 },
+    ];
+    for (const p of bad) expect({ p, req: fitRequest(p) }).toEqual({ p, req: null });
   });
 });

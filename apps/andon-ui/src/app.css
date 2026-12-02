@@ -709,17 +709,22 @@ kbd { display: inline-block; min-width: 18px; padding: 0 5px; text-align: center
 /* ── the mini view (100), in the desk widget's look (092; design A2, docs/design/desk-widget/chosen/desk-widget.html) ──
    A glass panel in a transparent, frameless window the Mac app fits to it. Each job is a pill of four
    segments in Andon's stage palette (spec teal, build indigo, review purple, approve blue); needs-you
-   red with a red glow; just merged green. Colors, enter, exit, and reflow animate (off under reduced motion). */
+   red with a red glow; just merged green. Colors, enter, exit, and reflow animate (off under reduced motion).
+   The glass fills the window's width (resized by hand, 240–640) and is as tall as its content (no floor
+   but the empty panel's), up to the window: past it, the rows scroll and the footer stays pinned. Its
+   level of detail follows the width (104): `.compact` shortens the labels, `.detailed` lays out a line per job. */
 .dw { --dw-spec: var(--teal); --dw-build: var(--indigo); --dw-review: var(--purple); --dw-approve: var(--blue); --dw-human: var(--red); --dw-merged: var(--green);
-  position: absolute; top: 0; left: 0; width: 332px; min-height: 158px; margin: 0; padding: 14px 14px 34px; border-radius: 22px; overflow: hidden;
+  position: absolute; top: 0; left: 0; right: 0; display: flex; flex-direction: column; max-height: 100vh; margin: 0; padding: 14px 14px 34px; border-radius: 22px; overflow: hidden;
   background: color-mix(in srgb, var(--win) 80%, transparent); -webkit-backdrop-filter: blur(30px) saturate(1.6); backdrop-filter: blur(30px) saturate(1.6);
-  box-shadow: inset 0 0 0 .5px var(--sep2); color: var(--label); cursor: default; transition: min-height .5s ease; }
+  box-shadow: inset 0 0 0 .5px var(--sep2); color: var(--label); cursor: default; }
 .dw.empty { min-height: 64px; }
 .dw-rows, .dw-foot { transition: opacity .4s; }
 .dw.empty .dw-rows, .dw.empty .dw-foot { opacity: 0; pointer-events: none; }
 .dw-empty { position: absolute; inset: 0; margin: 0; display: flex; align-items: center; justify-content: center; font-size: 10.5px; color: var(--label3); opacity: 0; transition: opacity .4s; pointer-events: none; }
 .dw.empty .dw-empty { opacity: 1; }
 .dw-rows { display: flex; flex-direction: column; gap: 10px; }
+/* the rows scroll past the cap; the margin and padding cancel, leaving room for the pills' glow */
+.dw-rows { flex: 0 1 auto; min-height: 0; margin: -10px; padding: 10px; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; }
 .dw-row { display: flex; align-items: center; gap: 8px; min-height: 16px; }
 .dw-label { width: 84px; flex: none; font-size: 10.5px; font-weight: 600; color: var(--label2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dw-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
@@ -749,5 +754,20 @@ kbd { display: inline-block; min-width: 18px; padding: 0 5px; text-align: center
 .dw:hover .dw-expand, .dw-expand:focus-visible { opacity: 1; }
 .dw-expand:hover { color: var(--label); }
 .dw-expand svg { width: 12px; height: 12px; }
+/* compact (240–299): pills only, the project labels shortened */
+.dw.compact .dw-label { width: 56px; }
+/* detailed (460–640): the project's label over a line per job (pill, title, short status); an epic's
+   name over its members' lines, indented */
+.dw.detailed .dw-row { flex-direction: column; align-items: stretch; gap: 4px; }
+.dw.detailed .dw-label { width: auto; }
+.dw-lines { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.dw-group { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.dw-group-name { font-size: 10.5px; font-weight: 600; color: var(--label3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dw-line { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 16px; }
+.dw-line.indent { padding-left: 12px; }
+.dw-line .dw-pill { flex: none; }
+.dw-title { flex: 1 1 auto; min-width: 0; font-size: 11px; color: var(--label); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dw-status { flex: 0 1 auto; max-width: 45%; min-width: 0; font-size: 10.5px; color: var(--label3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dw-status.urgent { color: var(--red-ink); }
 .dw-tip { position: absolute; z-index: 2; max-width: 300px; padding: 6px 8px; border-radius: 7px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; line-height: 1.35;
   background: var(--raised); color: var(--label); box-shadow: var(--shadow-raised); pointer-events: none; }

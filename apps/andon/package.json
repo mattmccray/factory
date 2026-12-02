@@ -6,6 +6,7 @@
   "scripts": {
     "bundle": "bun build.ts",
     "build": "bun build.ts && tinyjs build",
-    "dev": "bun build.ts && tinyjs dev"
+    "dev": "bun build.ts && tinyjs dev",
+    "check": "tsc --noEmit -p ."
   }
 }

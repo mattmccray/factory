@@ -54,8 +54,8 @@ describe('AC2: the root scripts and .gitignore follow the new names', () => {
     expect(s['andon:build']).toBe('bun run andon:ui:build && bun run --cwd apps/andon build');
   });
 
-  test('check runs svelte-check in apps/andon-ui', () => {
-    expect(rootScripts().check).toBe('tsc --noEmit && bun run --cwd apps/andon-ui check');
+  test('check runs the root tsc, the Mac app\'s own tsc (102), and svelte-check in apps/andon-ui', () => {
+    expect(rootScripts().check).toBe('tsc --noEmit && bun run --cwd apps/andon check && bun run --cwd apps/andon-ui check');
   });
 
   test('no script is named andon:shell* or andon:dev, and none names an old folder', () => {

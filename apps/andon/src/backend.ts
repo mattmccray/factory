@@ -57,10 +57,13 @@ import {
   MINI_WINDOW_ID,
   NO_PLACES,
   OPEN_JOB_EVENT,
+  WIDGET_MIN_HEIGHT,
+  WIDGET_MIN_WIDTH,
+  WIDGET_OPEN_HEIGHT,
   WIDGET_PLACES_KEY,
-  WIDGET_SIZE,
   WIDGET_WIDTH,
   miniWindow,
+  widgetHeightCap,
   rememberPlace,
   storedOn,
   storedPlaces,
@@ -120,7 +123,7 @@ import type { AppRepository } from './state';
  *  placement of About and Settings (the main window's frame and screen: `placeOnMain`) read. */
 export type MacWinState = Pick<TinyWinState, 'minimized' | 'fullscreen' | 'allSpaces' | 'visible' | 'focused' | 'x' | 'y' | 'width' | 'height' | 'outer' | 'screen' | 'local' | 'screenId'>;
 /** The window ops the adapter calls. `getState` resolves null when there is no state to give. */
-export type MacWindow = Pick<TinyWindowHandle, 'show' | 'restore' | 'setAllSpaces' | 'eval' | 'minimize' | 'zoom' | 'setResizable' | 'setSize' | 'close' | 'hide' | 'setLevel' | 'setClickThrough' | 'push'> & {
+export type MacWindow = Pick<TinyWindowHandle, 'show' | 'restore' | 'setAllSpaces' | 'eval' | 'minimize' | 'zoom' | 'setResizable' | 'setSize' | 'setMinSize' | 'close' | 'hide' | 'setLevel' | 'setClickThrough' | 'push'> & {
   getState(): Promise<MacWinState | null>;
 };
 /** The backend `app` object Tiny passes to `init` and the hooks, narrowed to what the Mac app uses.
@@ -344,8 +347,10 @@ async function toggleMerged(app: MacApp): Promise<void> {
 // closes it, and shows the main window. The full app and the mini window are never both shown. The
 // mini window opens only once the service answers (its page is the service's); entering before then
 // does nothing. Every path that shows the main window leaves mini mode first. Where the mini view
-// sits is remembered per display (appmenu.ts `widgetPlacement`): read when it opens, and written each
-// time its page reports a fit (after a drag, too) and when it closes.
+// sits, and how wide it is, is remembered per display (appmenu.ts `widgetPlacement`): read when it
+// opens, and written each time its page reports a fit that changed it (after a drag or a resize,
+// too) and when it closes. Its width is the page's to report (240–640, from Tiny's native edge
+// grips), and its height the page's content, capped by its display (appmenu.ts `widgetHeightCap`).
 
 /** The service has answered in this lifecycle: the mini page can load. */
 let serviceUp = false;
@@ -459,54 +464,61 @@ async function mainDisplay(app: MacApp, screens: ReadonlyArray<WidgetScreen & { 
   return screens.find((x) => x.id === screenId)?.uid ?? null;
 }
 
-/** Opens the mini window where it was left on its display (or, the first time, in the top-right
- *  corner of the main window's display), then sets it to the floating level, on every Space, not
- *  click-through. */
+/** Opens the mini window where it was left on its display, at the width remembered there (or, the
+ *  first time, 332 points wide in the top-right corner of the main window's display), then sets it to
+ *  the floating level, on every Space, not click-through, and no narrower than 240 points. */
 async function openMini(app: MacApp): Promise<void> {
   miniShown = true;
   if (await miniOpen(app)) return; // already up (an earlier lifecycle's): leave it where it is
   const [screens, saved] = await Promise.all([readScreens(app), readPlaces(app)]);
   const home = await mainDisplay(app, screens);
-  const size = parseSize(WIDGET_SIZE);
-  const at = size === null ? null : widgetPlacement(screens, saved, size, home);
-  app.win.open(MINI_WINDOW_ID, miniWindow(servicePort, at));
+  const at = widgetPlacement(screens, saved, WIDGET_OPEN_HEIGHT, home);
+  app.win.open(MINI_WINDOW_ID, miniWindow(servicePort, at === null ? null : { x: at.x, y: at.y }, at?.width ?? WIDGET_WIDTH));
   const win = app.window(MINI_WINDOW_ID);
   win.setLevel(MINI_BEHAVIOR.level);
   win.setAllSpaces(MINI_BEHAVIOR.allSpaces);
   win.setClickThrough(MINI_BEHAVIOR.clickThrough);
+  win.setMinSize(WIDGET_MIN_WIDTH, WIDGET_MIN_HEIGHT);
 }
 
-/** Remembers where the mini window sits now, then closes it. */
+/** Remembers where the mini window sits now, and its width, then closes it. */
 async function closeMini(app: MacApp): Promise<void> {
   miniShown = false;
   await rememberMini(app);
   app.window(MINI_WINDOW_ID).close();
 }
 
-/** Writes where the mini window sits now, on its display (by uid), to the store. No state, or a
- *  display that isn't listed: nothing is written. */
-async function rememberMini(app: MacApp): Promise<void> {
-  let state: MacWinState | null;
+/** The mini window's state, or null when there is none to give (or it can't be read). */
+async function miniState(app: MacApp): Promise<MacWinState | null> {
   try {
-    state = await app.window(MINI_WINDOW_ID).getState();
+    return await app.window(MINI_WINDOW_ID).getState();
   } catch (err) {
     console.log(`andon: mini window state unavailable (${String(err)})`);
-    return;
+    return null;
   }
+}
+
+/** Writes where the mini window sits now, on its display (by uid), with its width (`width`, the one
+ *  just set, else the state's), to the store, when that changed anything. No state, or a display
+ *  that isn't listed: nothing is written. */
+async function rememberMini(app: MacApp, known: { state: MacWinState | null; width: number } | null = null): Promise<void> {
+  const state = known === null ? await miniState(app) : known.state;
   if (state === null) return;
   const { screenId, local } = state;
   const [screens, saved] = await Promise.all([readScreens(app), readPlaces(app)]);
   const screen = screens.find((x) => x.id === screenId);
   if (screen === undefined) return;
-  const next = rememberPlace(saved, screen.uid, local);
+  const next = rememberPlace(saved, screen.uid, local, known?.width ?? state.width);
   const was = Object.hasOwn(saved.spots, screen.uid) ? saved.spots[screen.uid] : undefined;
-  if (next === saved || (saved.last === screen.uid && was !== undefined && was.x === next.spots[screen.uid]?.x && was.y === next.spots[screen.uid]?.y)) return; // nothing moved
+  const now = next.spots[screen.uid];
+  if (next === saved || (saved.last === screen.uid && was !== undefined && now !== undefined && was.x === now.x && was.y === now.y && was.width === now.width)) return; // nothing moved or resized
   places = next;
   if (!(await app.store.set(WIDGET_PLACES_KEY, next))) console.log('andon: could not save where the mini view is');
 }
 
-/** The main window's shrink button: answered only for the main window, with no params; enters mini
- *  mode (which does nothing until the service answers). False, with nothing done, for anything else. */
+/** The main window's shrink button: answered only for the main window, with no params (none, null,
+ *  or the Tiny bridge's `{}`: see `noParams`); enters mini mode (which does nothing until the service
+ *  answers). False, with nothing done, for anything else. */
 export async function enterMini(params: unknown, app: MacApp, meta: unknown): Promise<boolean> {
   if (!fromMainWindow(meta)) return false;
   if (!noParams(params)) return false;
@@ -528,7 +540,8 @@ export async function openJob(params: unknown, app: MacApp, meta: unknown): Prom
 }
 
 /** A double-click on the mini view's glass, or its expand button: answered only for the mini window,
- *  with no params; leaves mini mode and shows the main window, on this Space. False, with nothing
+ *  with no params (none, null, or the Tiny bridge's `{}`: see `noParams`); leaves mini mode and
+ *  shows the main window, on this Space. False, with nothing
  *  done, for anything else. */
 export async function showAndon(params: unknown, app: MacApp, meta: unknown): Promise<boolean> {
   if (!fromMiniWindow(meta)) return false;
@@ -537,15 +550,20 @@ export async function showAndon(params: unknown, app: MacApp, meta: unknown): Pr
   return true;
 }
 
-/** The mini page reports its glass's height: answered only for the mini window and only for a whole
- *  height within the mini view's bounds. Sizes the window to it (top-left anchored), then remembers
- *  where the window sits (the page reports after a drag, too). False for anything else. */
+/** The mini page reports its own width and its content's natural height: answered only for the mini
+ *  window and only for a whole width within 240–640 and a whole height within the mini view's bounds.
+ *  Sets the window to exactly that width and that height capped by its display (`widgetHeightCap`),
+ *  top-left anchored, so a drag past the bounds or one that changed the height settles back; then
+ *  remembers where the window sits and its width (the page reports after a drag, too). False for
+ *  anything else. */
 export async function fitWidget(params: unknown, app: MacApp, meta: unknown): Promise<boolean> {
   if (!fromMiniWindow(meta)) return false;
   const req = fitRequest(params);
   if (req === null) return false;
-  app.window(MINI_WINDOW_ID).setSize(WIDGET_WIDTH, req.height);
-  await rememberMini(app);
+  const state = await miniState(app);
+  const screen = state === null ? undefined : (await readScreens(app)).find((x) => x.id === state.screenId);
+  app.window(MINI_WINDOW_ID).setSize(req.width, Math.min(req.height, widgetHeightCap(screen?.visible ?? null)));
+  await rememberMini(app, { state, width: req.width });
   return true;
 }
 
@@ -1583,8 +1601,9 @@ export async function getAbout(meta: unknown): Promise<About | null> {
   return aboutAnswer(__ANDON_VERSION__);
 }
 
-/** Escape on the about view: close the About window, only for a call from it, with no params.
- *  True when it closed; false when refused (any other window, malformed meta, or params). */
+/** Escape on the about view: close the About window, only for a call from it, with no params (none,
+ *  null, or the Tiny bridge's `{}`: see `noParams`). True when it closed; false when refused (any
+ *  other window, malformed meta, or params with a key). */
 export async function closeAbout(params: unknown, app: MacApp, meta: unknown): Promise<boolean> {
   if (!fromAboutWindow(meta)) return false;
   if (!noParams(params)) return false;

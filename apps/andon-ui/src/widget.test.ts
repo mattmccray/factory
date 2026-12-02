@@ -6,15 +6,26 @@ import { HUB, LOCAL_FACTORY, LOCAL_NOTES, STUDIO_FACTORY, before, boardEvent, ep
 import { applyEvent, emptyState } from './state';
 import type { UiState } from './state';
 import {
+  DETAILED_FROM,
   DRAG_SLOP,
+  EMPTY_HEIGHT,
   FIT_MAX,
+  FIT_MAX_WIDTH,
   FIT_MIN,
+  FIT_MIN_WIDTH,
+  FIT_WIDTH,
+  STANDARD_FROM,
   FIT_WIDGET_METHOD,
   MERGED_SHOW_MS,
   OPEN_JOB_METHOD,
   SHOW_ANDON_METHOD,
   currentSegment,
+  detailedItems,
   fitHeight,
+  fitWidth,
+  miniLevel,
+  naturalHeight,
+  shortStatus,
   footerText,
   openJobPush,
   pillFills,
@@ -265,11 +276,11 @@ describe('092 AC7: the widget page asks the Mac app', () => {
     const api = widgetCaller('mac', { api: { call: async (method: string, params: unknown) => void calls.push([method, params]) } });
     api?.openJob(LOCAL_FACTORY.id, '090-a');
     api?.showAndon();
-    api?.fit(158);
+    api?.fit(332, 158);
     expect(calls).toEqual([
       ['openJob', { project: LOCAL_FACTORY.id, job: '090-a' }],
       ['showAndon', null],
-      ['fitWidget', { height: 158 }],
+      ['fitWidget', { width: 332, height: 158 }],
     ]);
     const view = readFileSync(join(import.meta.dir, 'MiniView.svelte'), 'utf8');
     expect(view).toContain('if (pillOpens(e)) mac?.openJob(p.project, p.id);');
@@ -288,7 +299,7 @@ describe('092 AC7: the widget page asks the Mac app', () => {
       const api = widgetCaller('mac', { api: { call } });
       expect(() => api?.openJob('a', 'b')).not.toThrow();
       expect(() => api?.showAndon()).not.toThrow();
-      expect(() => api?.fit(100)).not.toThrow();
+      expect(() => api?.fit(332, 100)).not.toThrow();
       expect(() => api?.menu({ kind: 'job', project: 'a', job: 'b' })).not.toThrow();
       expect(() => api?.menu(null)).not.toThrow();
     }
@@ -449,4 +460,230 @@ test('pillTone and pillFills for a just-merged pill', () => {
   const j = job({ id: '001-a', stage: 'merged' });
   expect(pillTone(j, true)).toBe('merged');
   expect(pillFills(j, true)).toEqual(['cur', 'cur', 'cur', 'cur']);
+});
+
+// ---- a resizable mini view (104) ----
+
+const css = (): string => readFileSync(join(import.meta.dir, 'app.css'), 'utf8');
+const miniView = (): string => readFileSync(join(import.meta.dir, 'MiniView.svelte'), 'utf8');
+/** The body of the first CSS rule whose selector is exactly `selector`. */
+const rule = (selector: string): string => {
+  const at = css().indexOf(`\n${selector} {`);
+  if (at < 0) return '';
+  const open = css().indexOf('{', at);
+  return css().slice(open + 1, css().indexOf('}', open));
+};
+
+describe('104 AC1: width-only resizing, the page side', () => {
+  test("the page clamps its own width to 240–640, whole points: 200 is 240, 900 is 640", () => {
+    expect([fitWidth(200), fitWidth(900), fitWidth(332), fitWidth(480.4), fitWidth(Number.NaN)]).toEqual([240, 640, 332, 480, FIT_WIDTH]);
+    expect([FIT_MIN_WIDTH, FIT_MAX_WIDTH, FIT_WIDTH]).toEqual([240, 640, 332]);
+  });
+
+  test("the UI's width bounds match the Mac app's constants", () => {
+    const mac = readFileSync(join(import.meta.dir, '..', '..', 'andon', 'src', 'appmenu.ts'), 'utf8');
+    expect(mac).toContain(`export const WIDGET_MIN_WIDTH = ${FIT_MIN_WIDTH};`);
+    expect(mac).toContain(`export const WIDGET_MAX_WIDTH = ${FIT_MAX_WIDTH};`);
+    expect(mac).toContain(`export const WIDGET_WIDTH = ${FIT_WIDTH};`);
+  });
+
+  test('the page reports its clamped width and natural height, and on every resize, so a drag that changed the height settles back', () => {
+    const view = miniView();
+    expect(view).toContain('const next = { width: fitWidth(window.innerWidth), height: fitHeight(measure()) };');
+    expect(view).toContain('mac?.fit(next.width, next.height);');
+    expect(view).toContain('<svelte:window {onmousemove} {onmouseup} {onresize} />');
+    expect(view).toMatch(/function onresize\(\): void \{\n\s+width = window\.innerWidth;\n\s+report\(true\);/);
+    // the glass fills the window's width
+    expect(rule('.dw')).toContain('left: 0; right: 0;');
+    expect(rule('.dw')).not.toContain('width: 332px');
+  });
+});
+
+describe('104 AC2: a true height fit', () => {
+  test('no 158px floor: .dw has no min-height but the empty panel keeps its 64px', () => {
+    expect(rule('.dw')).not.toContain('min-height');
+    expect(css()).not.toContain('min-height: 158px');
+    expect(rule('.dw.empty')).toBe(' min-height: 64px; ');
+    expect(EMPTY_HEIGHT).toBe(64);
+  });
+
+  test("the natural height is the rows' full height plus the glass's room around them; the empty panel's when empty", () => {
+    // one project row (16) + the glass's padding (14 + 34) + the rows' margins that cancel their padding (-10 - 10, in the 36 scroll height)
+    expect(naturalHeight({ empty: false, rows: 36, around: 48 - 20 })).toBe(64);
+    expect(naturalHeight({ empty: false, rows: 2000, around: 28 })).toBe(2028); // never clipped by the window: the Mac app caps it
+    expect(fitHeight(naturalHeight({ empty: false, rows: 2000, around: 28 }))).toBe(FIT_MAX);
+    expect(naturalHeight({ empty: true, rows: 20, around: 28 })).toBe(EMPTY_HEIGHT);
+    expect(naturalHeight({ empty: true, rows: 80, around: 28 })).toBe(108); // a row still fading out
+    expect(naturalHeight({ empty: false, rows: Number.NaN, around: 28 })).toBe(0);
+    const view = miniView();
+    expect(view).toContain('rows: rowsEl.scrollHeight');
+    expect(view).toContain('bind:this={rowsEl}');
+  });
+
+  test('past the cap the rows scroll and the footer stays pinned', () => {
+    expect(rule('.dw')).toContain('display: flex; flex-direction: column; max-height: 100vh;');
+    const rows = css().match(/\n\.dw-rows \{ flex: 0 1 auto; min-height: 0;[^}]*\}/)?.[0] ?? '';
+    expect(rows).toContain('overflow-y: auto;');
+    expect(rule('.dw-foot')).toContain('position: absolute;');
+    expect(rule('.dw-foot')).toContain('bottom: 11px;');
+  });
+
+  test('when jobs come or go, or the width changes, the height follows', () => {
+    const view = miniView();
+    expect(view).toMatch(/\$effect\(\(\) => \{\n\s+void view;\n\s+report\(\);/);
+    expect(view).toContain('ro?.observe(rowsEl);');
+  });
+});
+
+describe('104 AC3: the level is chosen by width', () => {
+  test('240–299 compact, 300–459 standard, 460–640 detailed, at the boundaries too', () => {
+    expect([STANDARD_FROM, DETAILED_FROM]).toEqual([300, 460]);
+    const at = (w: number): [number, string] => [w, miniLevel(w)];
+    expect([240, 299, 300, 332, 459, 460, 640].map(at)).toEqual([
+      [240, 'compact'],
+      [299, 'compact'],
+      [300, 'standard'],
+      [332, 'standard'],
+      [459, 'standard'],
+      [460, 'detailed'],
+      [640, 'detailed'],
+    ]);
+    expect(miniView()).toContain('const level = $derived(miniLevel(fitWidth(width)));');
+  });
+
+  test("at 332 the page renders today's view: the same rows, labels, pills, and footer markup", () => {
+    const view = miniView();
+    // the standard level adds no class to the glass
+    expect(view).toContain(`<div class="dw" class:empty={view.empty} class:compact={level === 'compact'} class:detailed={level === 'detailed'} bind:this={glass} {onmousedown}>`);
+    // the row, its label, and its pills as before 104
+    expect(view).toContain('<div class="dw-row" animate:flip={{ duration: motionMs(450) }} in:fade={{ duration: motionMs(300) }} out:fade={{ duration: motionMs(300) }}>\n        <div class="dw-label">{row.label}</div>');
+    expect(view).toContain(`{:else}
+        <div class="dw-pills">
+          {#each row.items as item (itemKey(item))}
+            <span class="dw-item" animate:flip={{ duration: motionMs(450) }} in:scale={{ duration: motionMs(420), start: 0.4 }} out:scale={{ duration: motionMs(420), start: 0.6 }}>
+              {#if item.kind === 'pill'}
+                {@render pill(item.pill)}
+              {:else}
+                <span class="dw-epic" role="group" aria-label={item.epic.tip.replace('\\n', ', ')} data-epic-menu={item.epic.slug} data-epic-menu-project={row.key}>`);
+    expect(view).toContain(`<footer class="dw-foot" aria-hidden={view.empty}>
+    <span><b class:zero={view.footer.needsYou === 0}>{view.footer.needsYou}</b> needs you</span>
+    <span>{foot.counts}</span>
+  </footer>`);
+    // the label and row styles at standard are as before; the levels' own rules are scoped to them
+    expect(rule('.dw-label')).toBe(' width: 84px; flex: none; font-size: 10.5px; font-weight: 600; color: var(--label2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; ');
+    expect(rule('.dw-row')).toBe(' display: flex; align-items: center; gap: 8px; min-height: 16px; ');
+    for (const m of css().matchAll(/\n([^\n{]*\.dw-(?:label|row)\b[^\n{]*)\{/g)) {
+      const sel = m[1]?.trim() ?? '';
+      expect({ sel, scoped: sel === '.dw-label' || sel === '.dw-row' || sel.startsWith('.dw.compact ') || sel.startsWith('.dw.detailed ') }).toEqual({ sel, scoped: true });
+    }
+  });
+});
+
+describe('104 AC4: compact and detailed show the right content', () => {
+  test('compact: pills only, the label shortened to 56px', () => {
+    expect(rule('.dw.compact .dw-label')).toBe(' width: 56px; ');
+  });
+
+  const auth = { slug: 'auth', title: 'Sign-in' };
+  const live = stream([
+    'board',
+    boardEvent(
+      LOCAL_FACTORY.id,
+      [
+        streamJob('090-a', 'review', { round: 2, title: 'Add the export endpoint' }),
+        streamJob('093-h', 'needs-human', { stoppedFrom: 'approve', stoppedBy: 'escalated', note: 'approver escalated: the API changed\nmore', title: 'Rework the API' }),
+        streamJob('094-m', 'approve', { round: 1, title: 'Ship it' }),
+        streamJob('091-b', 'build', { round: 1, epic: 'auth', kind: 'member', title: 'Sign-in form' }),
+        streamJob('092-c', 'spec', { epic: 'auth', kind: 'member', title: 'Sessions' }),
+      ],
+      [{ ...epicJson(auth.slug), title: auth.title }],
+    ),
+  ]);
+  const merged = applyEvent(live, 'board', boardEvent(LOCAL_FACTORY.id, [
+    streamJob('090-a', 'review', { round: 2, title: 'Add the export endpoint' }),
+    streamJob('093-h', 'needs-human', { stoppedFrom: 'approve', stoppedBy: 'escalated', note: 'approver escalated: the API changed\nmore', title: 'Rework the API' }),
+    streamJob('094-m', 'merged', { round: 1, endedAt: before(0), title: 'Ship it' }),
+    streamJob('091-b', 'build', { round: 1, epic: 'auth', kind: 'member', title: 'Sign-in form' }),
+    streamJob('092-c', 'spec', { epic: 'auth', kind: 'member', title: 'Sessions' }),
+  ], [{ ...epicJson(auth.slug), title: auth.title }]));
+  const v = follow([
+    { s: live, at: 0 },
+    { s: merged, at: 1000 },
+  ]).view;
+
+  test('detailed: one line per job with its pill, title, and short status; an epic is its name with its members indented under it', () => {
+    const row = v.rows[0];
+    if (row === undefined) throw new Error('no row');
+    const items = detailedItems(row);
+    const shape = items.map((i) => (i.kind === 'job' ? ['job', i.line.pill.id, i.line.title, i.line.status, i.line.urgent, i.line.indent] : ['epic', i.name, i.slug, i.lines.map((l) => [l.pill.id, l.title, l.status, l.urgent, l.indent])]));
+    expect(shape).toEqual([
+      ['job', '093-h', 'Rework the API', 'approver escalated: the API changed', true, false], // why it needs you, red
+      ['job', '094-m', 'Ship it', 'just merged', false, false], // a fading pill
+      ['job', '090-a', 'Add the export endpoint', 'review · round 2', false, false], // stage and round, as stageText
+      ['epic', 'Sign-in', 'auth', [
+        ['091-b', 'Sign-in form', 'build · round 1 fixes', false, true],
+        ['092-c', 'Sessions', 'spec', false, true],
+      ]],
+    ]);
+    // each line carries its pill: the same pill the standard level shows
+    const first = items[0];
+    expect(first?.kind === 'job' ? first.line.pill : null).toEqual(row.items[0]?.kind === 'pill' ? row.items[0].pill : null);
+    const epicItem = items[3];
+    expect(epicItem?.kind === 'epic' ? epicItem.key : null).toBe(`${LOCAL_FACTORY.id}/auth`);
+  });
+
+  test('the short status: stageText for a working job, "just merged" for a fading one, why it needs you for a needs-human one', () => {
+    const working = job({ id: '001-a', stage: 'approve', round: 1 });
+    expect(shortStatus(working, false)).toBe(stageText(working, false));
+    expect(shortStatus(job({ id: '001-a', stage: 'merged' }), true)).toBe('just merged');
+    expect(shortStatus(job({ id: '001-a', stage: 'needs-human', stoppedBy: 'merge-failed', stoppedFrom: 'approve' }), false)).toBe('the merge failed');
+    expect(pillOf(tag(job({ id: '001-a', stage: 'needs-human', title: 'T' }))).urgent).toBe(true);
+    expect(pillOf(tag(job({ id: '001-a', stage: 'build', title: 'T' }))).urgent).toBe(false);
+  });
+
+  test('long titles are truncated with an ellipsis; an urgent status renders red; members are indented', () => {
+    expect(rule('.dw-title')).toContain('white-space: nowrap; overflow: hidden; text-overflow: ellipsis;');
+    expect(rule('.dw-status')).toContain('text-overflow: ellipsis;');
+    expect(rule('.dw-status.urgent')).toBe(' color: var(--red-ink); ');
+    expect(rule('.dw-line.indent')).toBe(' padding-left: 12px; ');
+    const view = miniView();
+    expect(view).toContain('<span class="dw-title">{l.title}</span>');
+    expect(view).toContain('<span class="dw-status" class:urgent={l.urgent}>{l.status}</span>');
+    expect(view).toContain('<div class="dw-line" class:indent={l.indent}');
+  });
+});
+
+describe('104 AC5: the interactions work the same at every level', () => {
+  // the detailed level's markup: a group (epic marks) > its name, and its lines (job marks) > the pill, title, and status
+  const group = el({ 'data-epic-menu': 'auth', 'data-epic-menu-project': LOCAL_FACTORY.id });
+  const name = el({}, group);
+  const memberLine = el({ 'data-job-menu': '091-b', 'data-job-menu-project': LOCAL_FACTORY.id }, group);
+  const memberPill = el({ 'data-job-menu': '091-b', 'data-job-menu-project': LOCAL_FACTORY.id }, memberLine);
+  const memberTitle = el({}, memberLine);
+  const looseLine = el({ 'data-job-menu': '090-a', 'data-job-menu-project': LOCAL_FACTORY.id });
+  const looseStatus = el({}, looseLine);
+  const looseSegment = el({}, el({ 'data-job-menu': '090-a', 'data-job-menu-project': LOCAL_FACTORY.id }, looseLine));
+
+  test("miniMenuAt: a target inside a detailed line is that line's job; one on an epic's name is its epic", () => {
+    expect(miniMenuAt(looseStatus)).toEqual({ kind: 'job', project: LOCAL_FACTORY.id, job: '090-a' });
+    expect(miniMenuAt(looseSegment)).toEqual({ kind: 'job', project: LOCAL_FACTORY.id, job: '090-a' });
+    expect(miniMenuAt(memberTitle)).toEqual({ kind: 'job', project: LOCAL_FACTORY.id, job: '091-b' });
+    expect(miniMenuAt(memberPill)).toEqual({ kind: 'job', project: LOCAL_FACTORY.id, job: '091-b' });
+    expect(miniMenuAt(name)).toEqual({ kind: 'epic', project: LOCAL_FACTORY.id, epic: 'auth' });
+    expect(miniMenuAt(group)).toEqual({ kind: 'epic', project: LOCAL_FACTORY.id, epic: 'auth' });
+  });
+
+  test('every level renders pills through one snippet (menu marks, click, hover), lines and groups carry the same marks, and the footer is shared', () => {
+    const view = miniView();
+    expect(view).toContain('<div class="dw-line" class:indent={l.indent} data-job-menu={l.pill.id} data-job-menu-project={l.pill.project}>\n    {@render pill(l.pill)}');
+    expect(view).toContain('data-epic-menu={item.slug} data-epic-menu-project={row.key}>\n                <div class="dw-group-name">{item.name}</div>');
+    // one pill snippet: its marks, its click, and its hover, at every level
+    expect([...view.matchAll(/\{#snippet pill\(/g)]).toHaveLength(1);
+    expect([...view.matchAll(/data-job-menu=\{p\.id\}/g)]).toHaveLength(1);
+    expect([...view.matchAll(/onclick=\{\(e\) => \{\n\s+if \(pillOpens\(e\)\) mac\?\.openJob\(p\.project, p\.id\);/g)]).toHaveLength(1);
+    expect(view).toContain('onmouseenter={(e) => onhover(p, e.currentTarget)}');
+    // the footer and the expand button sit outside the level branches: one each
+    expect([...view.matchAll(/<footer class="dw-foot"/g)]).toHaveLength(1);
+    expect([...view.matchAll(/class="dw-expand"/g)]).toHaveLength(1);
+  });
 });

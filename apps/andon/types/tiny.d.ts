@@ -85,7 +85,9 @@ declare interface TinyChromeOptions {
   /** false: hide the titlebar; the page extends to the top edge */
   frame?: boolean;
   /** the close/minimize/maximize group (macOS's "traffic lights"):
-   *  true | false | a subset such as ['close'] | [] for none */
+   *  true | false | a subset such as ['close'] | [] for none. A frameless
+   *  window keeps them: Windows draws them over the page's top-right corner
+   *  (46x32 px each), so leave that space in a custom header. */
   windowControls?: boolean | Array<'close' | 'minimize' | 'maximize'>;
   transparent?: boolean;
   /** material name ('sidebar' | 'hud' | 'menu' | 'popover' | 'window' |
@@ -310,7 +312,7 @@ declare interface TinyAppInfo {
   version: string;
   /** the tinyjs version the app was built with ('dev' from a checkout) */
   tinyjs: string;
-  /** e.g. 'txiki.js 26.6.0' */
+  /** e.g. 'txiki.js 26.11.0' */
   runtime: string;
 }
 
@@ -318,6 +320,14 @@ declare interface TinyTraySpec {
   /** text beside the icon; Windows doesn't show it (it's the tooltip there
    *  when no tooltip is given) */
   title?: string;
+  /** macOS: the title's colour, '#rrggbb' / '#rrggbbaa' (or '#rgb'), or
+   *  { light, dark } for a light and a dark menu bar. Default: the system's.
+   *  A png or SF Symbol icon keeps its own look. Ignored on Windows and Linux. */
+  titleColor?: string | { light: string; dark: string };
+  /** macOS: 'monospacedDigit' gives every digit the same width, so a
+   *  ticking timer or counter doesn't shift sideways; 'monospaced' makes
+   *  the whole title monospace. Ignored on Windows and Linux. */
+  titleFont?: 'monospacedDigit' | 'monospaced';
   /** png path — absolute: a relative one is resolved against the working
    *  directory, which is the project in tinyjs dev but not in a built app
    *  (use (await paths()).resources + '/tray.png'). Template image by default.
@@ -437,6 +447,12 @@ declare interface TinyOpenWindowOptions {
    *  Windows/Linux gets no taskbar entry. Open-time only — it can't be set
    *  later. macOS difference: the window also MOVES with its parent. */
   parent?: true | string;
+  /** false: create, place and load the window but keep it hidden until
+   *  tiny.win.show() (from its page) or app.window(id).show(). Fill it in
+   *  first, then reveal it. A remembered placement still applies; a
+   *  remembered maximize/fullscreen lands on that first show. Nothing shows
+   *  it for you. Default true. */
+  show?: boolean;
 }
 
 declare interface TinyClipboardData {
@@ -555,7 +571,12 @@ declare interface TinyRequirement {
 
 declare interface TinySystemInfo {
   os: 'macos' | 'windows' | 'linux';
-  arch: string;
+  /** the machine's CPU: still 'arm64' for an x86_64 build under emulation */
+  arch: 'arm64' | 'x86_64';
+  /** the CPU this app's process runs as — what a native library must match
+   *  to load. Differs from `arch` only under emulation (Rosetta on macOS,
+   *  x64 on Windows on ARM). */
+  processArch: 'arm64' | 'x86_64';
   /** Linux display server ('x11' | 'wayland'); null elsewhere */
   session: string | null;
   /** Linux desktop name; null elsewhere */
@@ -855,15 +876,32 @@ declare interface Tiny {
    *  loads nothing — check tiny.system.capabilities().proxyURL !== false. */
   proxyURL(url: string): string;
 
+  /** A URL to use as an iframe's src for a video player that needs a Referer.
+   *  A direct YouTube iframe in an app page fails (Error 153 on macOS and Linux, a
+   *  browser error page on Windows), because file:// pages send no Referer. This serves
+   *  a small page on 127.0.0.1 that frames the target, so the player gets one:
+   *    iframe.src = await tiny.embedURL('https://www.youtube.com/embed/ID');
+   *  Rejects unless the URL is https on www.youtube.com, www.youtube-nocookie.com,
+   *  player.vimeo.com or a host in tinyjs.json's "embedHosts". The URL only
+   *  works for this run of the app, so ask each launch rather than saving it. */
+  embedURL(url: string): Promise<string>;
+
   /** A correct file:// URL for a disk path on every platform — use for
    *  <audio>/<img>/<video> src of backend-provided paths. Hand-rolled
    *  'file://' + path breaks on Windows (the drive letter becomes the URL
-   *  host). */
+   *  host). macOS: a path outside the page's folder needs "readAccess" in
+   *  tinyjs.json, and a path on a DIFFERENT DISK than the page (/Volumes/…,
+   *  a network share, or the startup disk for an app run off a dmg) comes
+   *  back as tiny-media://file/<path>, which the launcher serves itself —
+   *  WebKit won't load file:// across volumes. Same readAccess root, the
+   *  app's own pages only. */
   fileURL(path: string): string;
 
   /** print to the backend's console (the tinyjs dev terminal); any JSON value */
   log(msg: unknown): Promise<true>;
-  quit(): Promise<void>;
+  /** { ask: true } runs onBeforeQuit first, as a user quit with reason
+   *  'quit' does, and resolves false if it was cancelled */
+  quit(opts?: { ask?: boolean }): Promise<boolean>;
   /** Desktop notification. Signed macOS apps get Notification Center
    *  banners; tinyjs dev and ad-hoc builds fall back to osascript. Never
    *  rejects. Resolves true once handed to the OS — even if the user has
@@ -1240,6 +1278,12 @@ declare interface Tiny {
     onOpenUrl(fn: (url: string) => void): () => void;
     onOpenFiles(fn: (paths: string[]) => void): () => void;
     onNotificationClick(fn: (id: string) => void): () => void;
+    /** fn runs before a quit the USER asked for, or tiny.quit({ ask: true })
+     *  (not plain tiny.quit()); return
+     *  false, or a promise of false, to cancel it. Handlers run in order and
+     *  the first false wins; the backend's onBeforeQuit export is asked
+     *  first. Returns an unsubscribe. */
+    onBeforeQuit(fn: (info: TinyQuitRequest) => boolean | void | Promise<boolean | void>): () => void;
     /** post a native keystroke, combo like 'cmd+v' (needs Accessibility) */
     keystroke(combo: string): Promise<TinyKeystrokeResult>;
     /** keystroke('cmd+v'): paste into the frontmost app (hide first) */
@@ -1488,6 +1532,9 @@ declare interface TinyApp {
   eval(js: string): void;
   reload(newHtml?: string): Promise<void>;
   quit(): void;
+  /** runs onBeforeQuit first, as a user quit with reason 'quit' does, and
+   *  resolves false if it was cancelled */
+  quit(opts: { ask: true }): Promise<boolean>;
   /** Same shape as tiny.notify, and the same result: true once handed to
    *  the OS, false only when the macOS dev fallback couldn't show it. */
   notify(title: string, body?: string, opts?: TinyNotifyOptions): Promise<boolean>;
@@ -1643,6 +1690,8 @@ declare interface TinyApp {
    *  (reading app.paths.data as an object still works but is deprecated) */
   paths: (() => Promise<TinyPaths>) & TinyPathsDeprecatedFields;
   shell: TinyShell;
+  /** see tiny.embedURL — resolves the same way, synchronously */
+  embedURL(url: string): string;
   launchAtLogin: TinyLaunchAtLogin;
   /** '' clears the badge */
   badge(text: string): boolean;
@@ -1792,6 +1841,18 @@ declare interface TinyDownloadEvent {
   bytes?: number;
   total?: number;
   error?: string;
+}
+
+/** onBeforeQuit backend export / tiny.app.onBeforeQuit — a quit the user
+ *  asked for. reason: 'window' = the main window's close button (also
+ *  Alt+F4 and the taskbar's "Close window"); 'quit' = Cmd+Q, the app menu's
+ *  Quit, Dock Quit or an AppleScript quit (macOS); 'session' = logout,
+ *  restart or shutdown (macOS only — Windows and Linux don't ask then).
+ *  The backend export is `onBeforeQuit(info, app)`; cleanup that must run
+ *  on every exit goes in `onQuit(app)`, which is awaited (up to 5s) before
+ *  the backend exits. */
+declare interface TinyQuitRequest {
+  reason: 'window' | 'quit' | 'session';
 }
 
 /** onWindowOpen backend hook / 'popup' page event (all three platforms) —
