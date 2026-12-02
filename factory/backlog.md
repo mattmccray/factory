@@ -9,3 +9,4 @@ One feature per line — what "done" looks like, not the history. Add lines with
 
 Lines are in dependency order. Fuzzy ones should go through `/factory explore` first.
 
+- [ ] Ribbon polish — pills line up in epic and standalone chips, hover works while Andon is inactive (cursor poll), the window leaves room for the shadows — brief: factory/briefs/ribbon-polish.md
