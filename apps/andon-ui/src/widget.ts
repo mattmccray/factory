@@ -223,7 +223,7 @@ export function menuArmer(ask: (m: MenuTarget) => void): MenuArmer {
   };
 }
 
-// ---- the main window: a pill's click selects its job ----
+// ---- the main window: a Ribbon pill's click selects its job; a project's name, its project ----
 
 /** The open-job event's payload, checked: exactly a listed project's id and a non-empty job id.
  *  Null for anything else (the page does nothing). */
@@ -234,4 +234,14 @@ export function openJobPush(data: unknown, listed: readonly { id: string }[]): J
   const { project, id } = data;
   if (typeof project !== 'string' || typeof id !== 'string' || id === '' || !listed.some((p) => p.id === project)) return null;
   return { project, id };
+}
+
+/** The open-project event's payload, checked: exactly a listed project's id (`{ project }`). Null
+ *  for anything else (the page does nothing). */
+export function openProjectPush(data: unknown, listed: readonly { id: string }[]): string | null {
+  if (!isRecord(data)) return null;
+  const keys = Object.keys(data);
+  if (keys.length !== 1 || keys[0] !== 'project') return null;
+  const { project } = data;
+  return typeof project === 'string' && listed.some((p) => p.id === project) ? project : null;
 }

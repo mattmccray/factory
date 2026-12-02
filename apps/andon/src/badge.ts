@@ -1,7 +1,7 @@
 // The tray badge: how many jobs need a human across every registered project, plus each epic
 // waiting on you (`waitingOn: "you"`, as the UI's sidebar counts it), and the tray spec built from
-// that count, and the tray menu (Show Andon, the Mini Mode checkmark item, Quit). Runtime-neutral.
-import { MINI_MODE_ID, MINI_MODE_LABEL } from './appmenu';
+// that count, and the tray menu (Show Andon, the Ribbon checkmark item, Quit). Runtime-neutral.
+import { RIBBON_ID, RIBBON_LABEL } from './appmenu';
 import { epicsOf, waitsOnYou } from './state';
 import type { AppState } from './state';
 
@@ -30,14 +30,14 @@ export interface TraySpec {
 export const SHOW_ID = 'show';
 export const QUIT_ID = 'quit';
 
-/** The tray menu: Show Andon, Mini Mode (checked while Andon is in mini mode, the same item the
- *  Window menu shows), then Quit. */
-export function trayMenu(miniMode: boolean): TrayMenuItem[] {
-  return [{ id: SHOW_ID, label: 'Show Andon' }, { id: MINI_MODE_ID, label: MINI_MODE_LABEL, checked: miniMode }, { separator: true }, { id: QUIT_ID, label: 'Quit' }];
+/** The tray menu: Show Andon, Ribbon (checked while the Ribbon is on, the same item the Window menu
+ *  shows), then Quit. */
+export function trayMenu(ribbon: boolean): TrayMenuItem[] {
+  return [{ id: SHOW_ID, label: 'Show Andon' }, { id: RIBBON_ID, label: RIBBON_LABEL, checked: ribbon }, { separator: true }, { id: QUIT_ID, label: 'Quit' }];
 }
 
-/** The tray menu out of mini mode: what every tray spec carries until the adapter sets the real
- *  state (`withMiniMode`). */
+/** The tray menu with the Ribbon off: what every tray spec carries until the adapter sets the real
+ *  state (`withRibbon`). */
 export const TRAY_MENU: TrayMenuItem[] = trayMenu(false);
 
 const spec = (title: string, tooltip: string): TraySpec => ({ title, tooltip, menu: TRAY_MENU, primaryAction: true });
@@ -46,8 +46,8 @@ const spec = (title: string, tooltip: string): TraySpec => ({ title, tooltip, me
 export const traySpec = (n: number): TraySpec =>
   n === 0 ? spec('', 'Andon: all clear') : spec(String(n), `Andon: ${n} ${n === 1 ? 'needs' : 'need'} a human`);
 
-/** A tray spec with its menu showing whether Andon is in mini mode. */
-export const withMiniMode = (spec: TraySpec, miniMode: boolean): TraySpec => ({ ...spec, menu: trayMenu(miniMode) });
+/** A tray spec with its menu showing whether the Ribbon is on. */
+export const withRibbon = (spec: TraySpec, ribbon: boolean): TraySpec => ({ ...spec, menu: trayMenu(ribbon) });
 
 /** Before the service answers, or when it never does (`reason` is the one-line failure). */
 export const trayNotice = (text: string): TraySpec => spec('', `Andon: ${text}`);

@@ -6,13 +6,14 @@
 // main window and asks the board to open its What's New sheet, and the project on GitHub).
 // File also leads with New Exploration… (⌘N), which shows the main window and asks its page to
 // open the New exploration sheet (the `startwork` event, a request only: the page checks it).
-// Window also ends with Mini Mode (⇧⌘M), a checkmark item that shrinks the main window to the mini
-// view and back.
+// Window also ends with Ribbon (⇧⌘R), a checkmark item that turns the Ribbon on and off; it never
+// touches the main window.
 // The menu spec, its ids, the label for a status bar state, what a click does, how the stored status
-// bar choice reads, the Settings and About windows' ids, titles, sizes, pages, and chrome, and the mini
-// window's options, its window behavior, and where it opens all live here, runtime-neutral;
+// bar choice reads, the Settings and About windows' ids, titles, sizes, pages, and chrome, and the
+// Ribbon window's options, its page, and its window behavior all live here, runtime-neutral;
 // backend.ts sets the menu, opens the windows, and carries out the actions.
 import { serviceUrl } from './autostart';
+import type { RibbonAlign, RibbonEdge, RibbonStyle } from './settings';
 
 /** The repo page Help → Factory on GitHub opens. One constant, easy to change at publication. */
 export const GITHUB_URL = 'https://github.com/mattmccray/factory';
@@ -35,12 +36,17 @@ export const SETTLED_EVENT = 'settled';
 export const BACKLOG_EVENT = 'backlog';
 export const SIDEBAR_EVENT = 'sidebar';
 export const INSPECTOR_EVENT = 'inspector';
-/** The store key holding whether Andon is in mini mode: `true` when it is. A window state, not a
- *  setting: the Settings window neither reads nor changes it. */
-export const MINI_MODE_KEY = 'miniMode';
-/** The event the Mac app pushes to the main window's page when a mini view pill is clicked
- *  (`{ project, id }`): a request the page checks, then it selects that job. */
+/** The store key holding whether the Ribbon is on: `true` when it is. A window state, not a
+ *  setting: the Settings window neither reads nor changes it. (The old `miniMode` key is ignored.) */
+export const RIBBON_ON_KEY = 'ribbonOn';
+/** The store key holding the uid of the display the Ribbon is on. */
+export const RIBBON_DISPLAY_KEY = 'ribbonDisplay';
+/** The event the Mac app pushes to the main window's page when a Ribbon pill is clicked (or a
+ *  needs-you chip with no thread) (`{ project, id }`): a request the page checks, then it selects that job. */
 export const OPEN_JOB_EVENT = 'openjob';
+/** The event the Mac app pushes to the main window's page when a project's name on the Ribbon is
+ *  clicked (`{ project }`): a request the page checks, then it selects that project. */
+export const OPEN_PROJECT_EVENT = 'openproject';
 /** The event the Mac app pushes to ask the main window's page to start work: File → New
  *  Exploration… and a project's right-click New Exploration… and Run Next. Its payload is a request
  *  only (`StartWorkPush`): the page checks it, and `startWork` stays the one path that builds a command. */
@@ -71,11 +77,11 @@ export const MERGED_ID = 'merged';
 export const MINIMIZE_ID = 'minimize';
 export const ZOOM_ID = 'zoom';
 export const SHOW_MAIN_ID = 'andon';
-export const MINI_MODE_ID = 'minimode';
-/** The Mini Mode item's label: one label in the Window menu and the tray menu; a checkmark shows its state. */
-export const MINI_MODE_LABEL = 'Mini Mode';
-/** The Window menu's Mini Mode key: ⇧⌘M (Tiny's spelling: an uppercase letter carries its own shift). */
-export const MINI_MODE_KEY_EQUIVALENT = 'M';
+export const RIBBON_ID = 'ribbon';
+/** The Ribbon item's label: one label in the Window menu and the tray menu; a checkmark shows its state. */
+export const RIBBON_LABEL = 'Ribbon';
+/** The Ribbon toggle's key: ⇧⌘R (Tiny's spelling: an uppercase letter carries its own shift). */
+export const RIBBON_KEY_EQUIVALENT = 'R';
 export const WHATS_NEW_ID = 'whatsnew';
 export const GITHUB_ID = 'github';
 
@@ -115,8 +121,8 @@ export const DEFAULT_VIEW: Readonly<ViewState> = { needsMe: false, sidebarShown:
 export interface MenuState {
   statusBarHidden: boolean;
   mergedHidden: boolean;
-  /** Andon is in mini mode: the Window menu's Mini Mode item is checked. */
-  miniMode: boolean;
+  /** The Ribbon is on: the Window menu's Ribbon item is checked. */
+  ribbon: boolean;
   view: ViewState;
 }
 
@@ -164,12 +170,12 @@ export function fileMenu(): MenuItem[] {
   ];
 }
 
-/** The Window menu's Mini Mode checkmark item (⇧⌘M), checked while Andon is in mini mode. */
-export const miniModeItem = (on: boolean): MenuItem => ({ id: MINI_MODE_ID, label: MINI_MODE_LABEL, key: MINI_MODE_KEY_EQUIVALENT, checked: on });
+/** The Window menu's Ribbon checkmark item (⇧⌘R), checked while the Ribbon is on. */
+export const ribbonItem = (on: boolean): MenuItem => ({ id: RIBBON_ID, label: RIBBON_LABEL, key: RIBBON_KEY_EQUIVALENT, checked: on });
 
-/** The Window menu, in order: Minimize, Zoom, Andon, then Mini Mode (checked while in mini mode). */
-export function windowMenu(miniMode: boolean): MenuItem[] {
-  return [{ id: MINIMIZE_ID, label: 'Minimize', key: 'm' }, { id: ZOOM_ID, label: 'Zoom' }, { separator: true }, { id: SHOW_MAIN_ID, label: 'Andon', key: '0' }, { separator: true }, miniModeItem(miniMode)];
+/** The Window menu, in order: Minimize, Zoom, Andon, then Ribbon (checked while it is on). */
+export function windowMenu(ribbon: boolean): MenuItem[] {
+  return [{ id: MINIMIZE_ID, label: 'Minimize', key: 'm' }, { id: ZOOM_ID, label: 'Zoom' }, { separator: true }, { id: SHOW_MAIN_ID, label: 'Andon', key: '0' }, { separator: true }, ribbonItem(ribbon)];
 }
 
 /** The whole menu bar, in bar order, for a state. */
@@ -181,7 +187,7 @@ export function appMenu(s: MenuState): Menu[] {
     { title: 'View', items: viewMenu(s) },
     {
       title: 'Window',
-      items: windowMenu(s.miniMode),
+      items: windowMenu(s.ribbon),
     },
     { title: 'Help', role: 'help', items: [{ id: WHATS_NEW_ID, label: "What's New" }, { id: GITHUB_ID, label: 'Factory on GitHub' }] },
   ];
@@ -194,7 +200,7 @@ export type MenuAction =
   | { kind: 'close-window' } // close the focused Settings or About window, or hide the focused main window
   | { kind: 'toggle-status-bar' }
   | { kind: 'toggle-merged' }
-  | { kind: 'toggle-mini' } // enter mini mode, or leave it (back to the full app)
+  | { kind: 'toggle-ribbon' } // turn the Ribbon on or off (the main window is left as it is)
   | { kind: 'page'; event: PageEvent; show: boolean } // push `event` to the page; `show`: show the main window first
   | { kind: 'minimize' }
   | { kind: 'zoom' }
@@ -228,8 +234,8 @@ export function menuAction(id: string): MenuAction | null {
       return { kind: 'page', event: SIDEBAR_EVENT, show: false };
     case INSPECTOR_ID:
       return { kind: 'page', event: INSPECTOR_EVENT, show: false };
-    case MINI_MODE_ID:
-      return { kind: 'toggle-mini' };
+    case RIBBON_ID:
+      return { kind: 'toggle-ribbon' };
     case MINIMIZE_ID:
       return { kind: 'minimize' };
     case ZOOM_ID:
@@ -248,7 +254,7 @@ export function menuAction(id: string): MenuAction | null {
 /** The stored status bar choice: exactly `true` is hidden; missing or anything else is shown. */
 export const storedHidden = (value: unknown): boolean => value === true;
 
-/** The stored mini mode: exactly `true` is on; missing or anything else is off. */
+/** A stored on/off choice (the Ribbon's): exactly `true` is on; missing or anything else is off. */
 export const storedOn = (value: unknown): boolean => value === true;
 
 /** The payload of the What's New event: nothing to carry, the page opens the whole sheet. */
@@ -285,8 +291,8 @@ export function closeWindowStep(focused: readonly string[]): CloseStep | null {
 /** The Settings window's id: Tiny's api meta names it, and only calls from it are answered. */
 export const SETTINGS_WINDOW_ID = 'settings';
 export const SETTINGS_TITLE = 'Settings';
-/** Fixed: the window opens at this size and can't be resized. */
-export const SETTINGS_SIZE = '480x360';
+/** Fixed: the window opens at this size and can't be resized (480 tall since the Ribbon section). */
+export const SETTINGS_SIZE = '480x480';
 /** The query that tells the page it is the Settings view (in the Mac app). */
 export const SETTINGS_QUERY = '?shell=mac&view=settings';
 
@@ -449,193 +455,70 @@ export function placeOnMain(state: MainPlacementState, size: string): Point | nu
   return childPosition(frames.main, frames.screen, child);
 }
 
-// ---- the mini window ----
-// Mini mode's compact view of the board: the Andon UI's mini view in a window of its own, shown in
-// place of the hidden main window. It is transparent and frameless with no window controls, a
-// non-activating panel (so it is kept out of the Window menu's window list and ⌘` cycling), and,
-// once open, at the `floating` level (above normal windows) on every Space, fullscreen apps
-// included, never click-through. Its width is resized by hand within 240–640 points (the height
-// follows the page's content, up to a cap from its display). Its place and its width are remembered
-// per display (the desk widget's places, so they carry over); the first time, it opens 332 points
-// wide in the top-right corner of the main window's display.
+// ---- the Ribbon window (brief andon-ribbon-window) ----
+// The Ribbon: the Andon UI's Ribbon page in a window of its own, hugging the top or bottom edge of
+// one display, independent of the main window. It is transparent and frameless with no window
+// controls (so no shadow either: only the page's chips show), a non-activating panel (so it is kept
+// out of the Window menu's window list and ⌘` cycling, and never activates Andon in the app
+// switcher), taking the first click, and, once open, at the `floating` level on every Space,
+// fullscreen apps included, never click-through. It opens hidden: its page asks for its size
+// (`fitRibbon`), and only then is it shown, sized, and placed (ribbon.ts `ribbonPlacement`).
 
-/** The mini window's id: Tiny's api meta names it, and only calls from it are answered (widget.ts). */
-export const MINI_WINDOW_ID = 'mini';
-export const MINI_TITLE = 'Andon Mini';
-/** The width it opens at the first time on a display (no width remembered there). The width is
- *  resized by hand (Tiny's native edge grips) within these bounds; the page reports its own width,
- *  clamped to them, with its content height (`fitWidget`), and the window is set to exactly that. */
-export const WIDGET_WIDTH = 332;
-export const WIDGET_MIN_WIDTH = 240;
-export const WIDGET_MAX_WIDTH = 640;
-/** The height follows the page's content, between these bounds (and the display's cap: `widgetHeightCap`). */
-export const WIDGET_MIN_HEIGHT = 48;
-export const WIDGET_MAX_HEIGHT = 720;
-/** The height it opens at, before its page reports its own: the nearly empty glass panel. */
-export const WIDGET_OPEN_HEIGHT = 64;
-/** The size it opens at the first time on a display. */
-export const WIDGET_SIZE = `${WIDGET_WIDTH}x${WIDGET_OPEN_HEIGHT}`;
-/** The query that tells the page it is the mini view (in the Mac app). */
-export const MINI_QUERY = '?shell=mac&view=mini';
-/** The store key holding where the mini view sits on each display (the desk widget's key, kept so
- *  the places it remembered carry over). */
-export const WIDGET_PLACES_KEY = 'deskWidgetPlaces';
-/** The first placement's gap from its display's top-right corner (below the menu bar), in points. */
-export const WIDGET_MARGIN = 20;
+/** The Ribbon window's id: Tiny's api meta names it, and only calls from it are answered (ribbon.ts). */
+export const RIBBON_WINDOW_ID = 'ribbon';
+export const RIBBON_TITLE = 'Andon Ribbon';
+/** The size it opens at, hidden, before its page asks for its own. */
+export const RIBBON_OPEN_SIZE = '240x40';
+/** The query that tells the page it is the Ribbon (in the Mac app); the settings follow it. */
+export const RIBBON_QUERY = '?shell=mac&view=ribbon';
 
-/** The mini page: the same index.html the service serves at `/`, in its mini view. */
-export const miniUrl = (port: number): string => `${serviceUrl(port)}/${MINI_QUERY}`;
+/** What the Ribbon page reads from its URL (`ribbonSettings` in the UI): its style, its alignment,
+ *  its edge, and the width it may use, in points. */
+export interface RibbonQuery {
+  style: RibbonStyle;
+  align: RibbonAlign;
+  edge: RibbonEdge;
+  width: number;
+}
 
-/** The mini window's options: what `miniWindow` returns. */
-export interface MiniWindowOptions {
+/** The Ribbon page: the same index.html the service serves at `/`, in its Ribbon view, with the
+ *  settings in the query (`style`, `align`, `edge`, `width`). */
+export const ribbonUrl = (port: number, q: RibbonQuery): string =>
+  `${serviceUrl(port)}/${RIBBON_QUERY}&style=${q.style}&align=${q.align}&edge=${q.edge}&width=${Math.max(1, Math.round(q.width))}`;
+
+/** The Ribbon window's options: what `ribbonWindow` returns. */
+export interface RibbonWindowOptions {
   page: string;
   title: string;
   size: string;
+  show: false;
   chrome: { frame: false; windowControls: []; transparent: true; vibrancy: false; panel: true; acceptsFirstMouse: true };
-  /** The top-left, from `widgetPlacement`: an explicit position beats the one Tiny remembers. */
+  /** The top-left, from `ribbonPlacement`: an explicit position beats the one Tiny remembers. */
   x?: number;
   y?: number;
 }
 
-/** How the mini window opens, at `width` (its display's remembered width; 332 the first time) and
- *  the nearly empty panel's height: frameless and transparent with no window controls, so only the
- *  page's glass shows (resizable, so Tiny's native edge grips resize its width); a non-activating panel (open-time only in Tiny), which keeps it out of the
- *  Window menu's window list and ⌘` cycling; the first click reaches the page (a pill or the glass);
- *  not a child of the main window (it stays up while the board is hidden). */
-export const miniWindow = (port: number, at: Point | null = null, width: number = WIDGET_WIDTH): MiniWindowOptions => {
-  const base: MiniWindowOptions = {
-    page: miniUrl(port),
-    title: MINI_TITLE,
-    size: `${widgetWidth(width) ?? WIDGET_WIDTH}x${WIDGET_OPEN_HEIGHT}`,
+/** How the Ribbon window opens: hidden (its page's first `fitRibbon` shows it), frameless and
+ *  transparent with no window controls, so only the page's chips show; a non-activating panel
+ *  (open-time only in Tiny), which keeps it out of the Window menu's window list and ⌘` cycling; the
+ *  first click reaches the page; not a child of the main window (it stays up while the board is
+ *  hidden or closed). */
+export const ribbonWindow = (port: number, q: RibbonQuery, at: Point | null = null): RibbonWindowOptions => {
+  const base: RibbonWindowOptions = {
+    page: ribbonUrl(port, q),
+    title: RIBBON_TITLE,
+    size: RIBBON_OPEN_SIZE,
+    show: false,
     chrome: { frame: false, windowControls: [], transparent: true, vibrancy: false, panel: true, acceptsFirstMouse: true },
   };
   return at === null ? base : { ...base, x: at.x, y: at.y };
 };
 
-/** What the mini window is set to right after it opens: the `floating` level (above normal windows),
- *  on every Space (fullscreen apps' too), and never click-through, so it always takes the mouse. */
-export interface MiniBehavior {
+/** What the Ribbon window is set to right after it opens: the `floating` level (above normal
+ *  windows), on every Space (fullscreen apps' too), and never click-through, so it takes the mouse. */
+export interface RibbonBehavior {
   level: 'floating';
   allSpaces: true;
   clickThrough: false;
 }
-export const MINI_BEHAVIOR: Readonly<MiniBehavior> = { level: 'floating', allSpaces: true, clickThrough: false };
-
-/** A display, as the placement reads it: its stable id, whether it is the main display, its frame,
- *  and its visible frame (minus the menu bar and the Dock), in Tiny's top-left screen coordinates. */
-export interface WidgetScreen extends Rect {
-  uid: string;
-  primary: boolean;
-  visible: Rect;
-}
-
-/** The whole width within the mini view's bounds, for a finite number (rounded, then clamped);
- *  null for anything else. */
-export function widgetWidth(v: unknown): number | null {
-  if (typeof v !== 'number' || !Number.isFinite(v)) return null;
-  return Math.min(WIDGET_MAX_WIDTH, Math.max(WIDGET_MIN_WIDTH, Math.round(v)));
-}
-
-/** The tallest the mini window gets on a display: the smaller of `WIDGET_MAX_HEIGHT` and the
- *  display's visible height minus twice `WIDGET_MARGIN`, never below `WIDGET_MIN_HEIGHT`, in whole
- *  points. No usable visible frame: `WIDGET_MAX_HEIGHT`. */
-export function widgetHeightCap(visible: Rect | null): number {
-  if (visible === null || !usable(visible)) return WIDGET_MAX_HEIGHT;
-  return Math.max(WIDGET_MIN_HEIGHT, Math.min(WIDGET_MAX_HEIGHT, Math.floor(visible.height - 2 * WIDGET_MARGIN)));
-}
-
-/** Where the mini view was on a display: its top-left relative to the display's frame, and its
- *  width there (absent: none remembered, it opens at `WIDGET_WIDTH`). */
-export interface Spot extends Point {
-  width?: number;
-}
-
-/** Where the mini view was left: on each display (by its uid), its top-left relative to that display's
- *  frame and its width there, and the display it was on last. */
-export interface WidgetPlaces {
-  last: string | null;
-  spots: Record<string, Spot>;
-}
-
-export const NO_PLACES: Readonly<WidgetPlaces> = { last: null, spots: {} };
-/** At most this many displays are remembered; the oldest entries give way. */
-export const MAX_PLACES = 16;
-
-const finitePoint = (v: unknown): Point | null => {
-  if (typeof v !== 'object' || v === null || Array.isArray(v)) return null;
-  const x: unknown = Reflect.get(v, 'x');
-  const y: unknown = Reflect.get(v, 'y');
-  return typeof x === 'number' && typeof y === 'number' && Number.isFinite(x) && Number.isFinite(y) ? { x: Math.round(x), y: Math.round(y) } : null;
-};
-
-/** A spot: the point, with the width when there is a usable one. */
-const spotOf = (p: Point, width: number | null): Spot => (width === null ? p : { ...p, width });
-
-/** The stored places, narrowed: a malformed store (or none) is no places; a malformed entry is
- *  dropped. A spot's width is kept whole within the bounds (clamped), or dropped when it isn't a
- *  finite number (the spot keeps its place); a spot stored before widths were remembered has none. */
-export function storedPlaces(v: unknown): WidgetPlaces {
-  if (typeof v !== 'object' || v === null || Array.isArray(v)) return { last: null, spots: {} };
-  const last: unknown = Reflect.get(v, 'last');
-  const raw: unknown = Reflect.get(v, 'spots');
-  const kept: Array<[string, Spot]> = [];
-  if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
-    for (const [uid, spot] of Object.entries(raw)) {
-      const p = finitePoint(spot);
-      if (uid === '' || p === null || typeof spot !== 'object' || spot === null) continue;
-      kept.push([uid, spotOf(p, widgetWidth(Reflect.get(spot, 'width')))]);
-    }
-  }
-  // own data properties only (a uid such as `__proto__` stays an ordinary key)
-  return { last: typeof last === 'string' && last !== '' ? last : null, spots: Object.fromEntries(kept.slice(-MAX_PLACES)) };
-}
-
-/** The places after the mini view was seen at `local` (relative to its display's frame) on display
- *  `uid`, `width` wide (whole, within the bounds). No usable width: the width remembered there, if any. */
-export function rememberPlace(places: WidgetPlaces, uid: string, local: Point, width: number | null = null): WidgetPlaces {
-  const p = finitePoint(local);
-  if (uid === '' || p === null) return places;
-  const was = Object.hasOwn(places.spots, uid) ? places.spots[uid]?.width : undefined;
-  const w = widgetWidth(width) ?? was ?? null;
-  const kept: Array<[string, Spot]> = [...Object.entries(places.spots).filter(([k]) => k !== uid), [uid, spotOf(p, w)]];
-  return { last: uid, spots: Object.fromEntries(kept.slice(-MAX_PLACES)) }; // the newest last; the oldest give way
-}
-
-/** One axis: `at`, clamped so `[at, at + len]` stays inside `[lo, lo + span]`, in whole points;
- *  longer than the span: the span's start. */
-function clampAxis(at: number, len: number, lo: number, span: number): number {
-  const min = Math.ceil(lo);
-  const max = Math.floor(lo + span - len);
-  if (max < min) return min;
-  return Math.min(Math.max(Math.round(at), min), max);
-}
-
-const usable = (r: Rect): boolean => [r.x, r.y, r.width, r.height].every(Number.isFinite) && r.width > 0 && r.height > 0;
-
-/** Where the mini window opens: its top-left and its width. */
-export interface WidgetPlacement extends Point {
-  width: number;
-}
-
-/**
- * Where the mini view opens, `height` tall: on the display it was left on last (when that display is
- * connected), else `home` (the uid of the display the main window is on, when connected), else the
- * main display. On that display, at the width remembered there (`WIDGET_WIDTH` when none), and at its
- * remembered spot when there is one, kept inside the display's visible frame at that width; else in
- * the visible frame's top-right corner, `WIDGET_MARGIN` in from its edges. Null when no display gives
- * a usable frame: the window opens where Tiny puts it.
- */
-export function widgetPlacement(screens: readonly WidgetScreen[], places: WidgetPlaces, height: number, home: string | null = null): WidgetPlacement | null {
-  const ok = screens.filter((s) => usable(s) && usable(s.visible));
-  const lastOn = places.last === null ? undefined : ok.find((s) => s.uid === places.last);
-  const homeOn = home === null ? undefined : ok.find((s) => s.uid === home);
-  const screen = lastOn ?? homeOn ?? ok.find((s) => s.primary) ?? ok[0];
-  if (screen === undefined) return null;
-  const v = screen.visible;
-  const spot = Object.hasOwn(places.spots, screen.uid) ? places.spots[screen.uid] : undefined;
-  const width = widgetWidth(spot?.width) ?? WIDGET_WIDTH;
-  if (spot !== undefined) {
-    return { x: clampAxis(screen.x + spot.x, width, v.x, v.width), y: clampAxis(screen.y + spot.y, height, v.y, v.height), width };
-  }
-  return { x: clampAxis(v.x + v.width - width - WIDGET_MARGIN, width, v.x, v.width), y: clampAxis(v.y + WIDGET_MARGIN, height, v.y, v.height), width };
-}
+export const RIBBON_BEHAVIOR: Readonly<RibbonBehavior> = { level: 'floating', allSpaces: true, clickThrough: false };

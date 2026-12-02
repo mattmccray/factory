@@ -123,13 +123,15 @@ contract is `docs/contract/v1.md`.
       release passes through, and a peer from before peers is `error`. The hub's own listener
       stays on loopback. This replaces "adding more service URLs" to the UI as the way to see
       several machines.
-    - Amended 2026-12-01 (approved by Matt; brief `factory/briefs/andon-mini-mode.md`), replacing
-      the 2026-11-01 desk widget amendment (brief `factory/briefs/andon-desk-widget.md`): the desk
-      widget is retired, and the Mac app's main window has a mini mode, a compact form of the
-      board that floats above other windows on every Space, entered and left from the Window menu
-      (⌘⇧M), the tray menu, and the window itself, and remembered across launches. Its view is a
-      page of the Andon UI fed by the same `/events?settled=summary` stream as the board, so the
-      Mac app stays thin and runs no contract code.
+    - Amended 2026-12-02 (approved by Matt; brief `factory/briefs/andon-ribbon-window.md`),
+      replacing the 2026-12-01 mini mode amendment (brief `factory/briefs/andon-mini-mode.md`, which
+      had replaced the 2026-11-01 desk widget amendment): mini mode is retired, and the Mac app has a
+      Ribbon, a remembered toggle independent of the main window (Window → Ribbon, ⇧⌘R, and the
+      tray menu): a transparent strip of job chips hugging the top or bottom edge of one display,
+      floating on every Space and hidden when nothing runs, with its style, alignment, edge, and
+      display as remembered settings. Its view is a page of the Andon UI fed by the same
+      `/events?settled=summary` stream as the board, so the Mac app stays thin and runs no contract
+      code.
 11. **The factory builds itself.**
     - This repo was seeded by hand once (2026-10-22) with a vendored v0 copy of Minerva's
       factory. Everything since goes through `/factory`.

@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import config from '../vite.config';
 import { isRecord } from './job';
 import { PUSHED_EVENTS, START_WORK_EVENT, STATUS_BAR_EVENT, VIEW_STATE_METHOD, WHATS_NEW_EVENT } from './sidebar';
+import { RIBBON_EVENT } from './ribbon';
 
 const app = join(import.meta.dir, '..');
 
@@ -136,8 +137,7 @@ describe('Andon never writes job state (026 AC5)', () => {
       { file: 'projectmenu.ts', hit: 'api.call' },
       { file: 'ribbon.ts', hit: 'api.call' },
       { file: 'settings.ts', hit: 'api.call' },
-      { file: 'sidebar.ts', hit: 'api.call' },
-      { file: 'sidebar.ts', hit: 'api.call' }, // 100: the shrink button's enterMini
+      { file: 'sidebar.ts', hit: 'api.call' }, // the Ribbon: the shrink button's enterMini is gone
       { file: 'startwork.ts', hit: 'api.call' },
     ]);
     const text = read(join(import.meta.dir, 'projectmenu.ts'));
@@ -155,6 +155,9 @@ describe('Andon never writes job state (026 AC5)', () => {
       "call, api, [SET_SETTING_METHOD, { key: 'statusBarHidden', value: hidden }]",
       "call, api, [SET_SETTING_METHOD, { key: 't3Handoff', value: mode }]",
       "call, api, [SET_SETTING_METHOD, { key: 'mergedHidden', value: hidden }]",
+      "call, api, [SET_SETTING_METHOD, { key: 'ribbonStyle', value: style }]",
+      "call, api, [SET_SETTING_METHOD, { key: 'ribbonAlign', value: align }]",
+      "call, api, [SET_SETTING_METHOD, { key: 'ribbonEdge', value: edge }]",
     ]);
     // The Ribbon's caller (brief andon-ribbon-page, decisions 6 and 8): its five fixed method names,
     // each call site passing one of them and only `{ project, job }`, `{ project }`, nothing, or the
@@ -186,10 +189,9 @@ describe('Andon never writes job state (026 AC5)', () => {
       'on, api, [event, fn]',
       'off, undefined, []',
       'call, api, [VIEW_STATE_METHOD, { needsMe, sidebarShown, inspectorOpen }]',
-      'call, api, [ENTER_MINI_METHOD, null]',
     ]);
-    // The shrink button's caller (100): its one fixed method name, with no params.
-    expect(sidebar).toContain("export const ENTER_MINI_METHOD = 'enterMini';");
+    // The shrink button's caller (100) is gone with mini mode (andon-ribbon-window).
+    expect(sidebar).not.toContain('ENTER_MINI_METHOD');
     // The hand-off caller (036): its one fixed method name, and the one call site passes it and the
     // request (a project id, a job id, an action, and a note: HandoffRequest), never a command.
     const handoff = read(join(import.meta.dir, 'handoff.ts'));
@@ -226,21 +228,22 @@ describe('Andon never writes job state (026 AC5)', () => {
     }
   });
 
-  test("the page hears exactly the Mac app's pushed events its api gate names: statusbar and whatsnew (059), the View menu's (063), Show Backlog…'s (067), startwork (075), and openjob (092; deskwidget gone, 100)", () => {
+  test("the page hears exactly the Mac app's pushed events its api gate names: statusbar and whatsnew (059), the View menu's (063), Show Backlog…'s (067), startwork (075), openjob (092; deskwidget gone, 100), and openproject and ribbon (the Ribbon)", () => {
     expect(STATUS_BAR_EVENT).toBe('statusbar');
     expect(WHATS_NEW_EVENT).toBe('whatsnew');
     expect(START_WORK_EVENT).toBe('startwork');
-    expect(PUSHED_EVENTS).toEqual(['statusbar', 'whatsnew', 'merged', 'needsme', 'settled', 'backlog', 'sidebar', 'inspector', 'startwork', 'openjob']);
+    expect(PUSHED_EVENTS).toEqual(['statusbar', 'whatsnew', 'merged', 'needsme', 'settled', 'backlog', 'sidebar', 'inspector', 'startwork', 'openjob', 'openproject', 'ribbon']);
+    expect(PUSHED_EVENTS.at(-1)).toBe(RIBBON_EVENT);
     const tiny: unknown = JSON.parse(read(join(app, '..', 'andon', 'tinyjs.json')));
     const gate = isRecord(tiny) && isRecord(tiny.api) && Array.isArray(tiny.api.enable) ? tiny.api.enable : [];
     expect(gate.filter((e): e is string => typeof e === 'string' && e.startsWith('event.'))).toEqual(PUSHED_EVENTS.map((e) => `event.${e}`));
     expect(gate).toContain('event.whatsnew');
     // Every subscription goes through pushSubscriber with one of those names, in App.svelte only.
     const subs = [...read(join(import.meta.dir, 'App.svelte')).matchAll(/subscribe\?\.\((\w+),/g)].map((m) => m[1]);
-    expect(subs).toEqual(['STATUS_BAR_EVENT', 'WHATS_NEW_EVENT', 'MERGED_EVENT', 'NEEDS_ME_EVENT', 'SETTLED_EVENT', 'BACKLOG_EVENT', 'SIDEBAR_EVENT', 'INSPECTOR_EVENT', 'START_WORK_EVENT', 'OPEN_JOB_EVENT']);
-    // The Settings view hears the status bar and Merged column (no desk widget setting, 100); the
-    // Ribbon hears only its settings (`ribbon`; its gate entry is the Ribbon window's, andon-ribbon-window).
-    expect([...read(join(import.meta.dir, 'Settings.svelte')).matchAll(/subscribe\?\.\((\w+),/g)].map((m) => m[1])).toEqual(['STATUS_BAR_EVENT', 'MERGED_EVENT']);
+    expect(subs).toEqual(['STATUS_BAR_EVENT', 'WHATS_NEW_EVENT', 'MERGED_EVENT', 'NEEDS_ME_EVENT', 'SETTLED_EVENT', 'BACKLOG_EVENT', 'SIDEBAR_EVENT', 'INSPECTOR_EVENT', 'START_WORK_EVENT', 'OPEN_JOB_EVENT', 'OPEN_PROJECT_EVENT']);
+    // The Settings view hears the status bar, the Merged column, and the Ribbon's settings (no desk
+    // widget setting, 100); the Ribbon hears only its settings (`ribbon`).
+    expect([...read(join(import.meta.dir, 'Settings.svelte')).matchAll(/subscribe\?\.\((\w+),/g)].map((m) => m[1])).toEqual(['STATUS_BAR_EVENT', 'MERGED_EVENT', 'RIBBON_EVENT']);
     expect([...read(join(import.meta.dir, 'Ribbon.svelte')).matchAll(/subscribe\?\.\((\w+),/g)].map((m) => m[1])).toEqual(['RIBBON_EVENT']);
     expect(existsSync(join(import.meta.dir, 'MiniView.svelte'))).toBe(false);
   });

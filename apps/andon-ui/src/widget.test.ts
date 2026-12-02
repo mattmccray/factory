@@ -7,7 +7,7 @@ import { ALL, boardJobs } from './projects';
 import { LOCAL_FACTORY, STUDIO_FACTORY, before, boardEvent, epic, inEpic, job, stageSpans, streamJob, tag, widgetEvents } from './fixtures';
 import { applyEvent, emptyState } from './state';
 import type { UiState } from './state';
-import { MERGED_SHOW_MS, byRank, currentSegment, isFading, menuArmer, menuAt, openJobPush, pillFills, pillLabel, pillOf, pillOpens, pillTip, pillTone, stageText, watchMerges, watchStart } from './widget';
+import { MERGED_SHOW_MS, byRank, currentSegment, isFading, menuArmer, menuAt, openJobPush, openProjectPush, pillFills, pillLabel, pillOf, pillOpens, pillTip, pillTone, stageText, watchMerges, watchStart } from './widget';
 import type { MenuTarget, MergeWatch, Pill } from './widget';
 
 /** The state after the fleet's setup events and then `events`, applied as live.ts applies them. */
@@ -136,6 +136,26 @@ describe('092 AC7: the main window selects the job a pill asks for', () => {
     const app = readFileSync(join(import.meta.dir, 'App.svelte'), 'utf8');
     expect(app).toContain('const offOpenJob = subscribe?.(OPEN_JOB_EVENT, (data) => {');
     expect(app).toContain('if (ref !== null) openJob(jobKey(ref));');
+  });
+});
+
+describe('Ribbon AC6: the main window selects the project a Ribbon project name asks for', () => {
+  const listed = [{ id: LOCAL_FACTORY.id }, { id: STUDIO_FACTORY.id }];
+
+  test('exactly a listed project; anything else does nothing', () => {
+    expect(openProjectPush({ project: LOCAL_FACTORY.id }, listed)).toBe(LOCAL_FACTORY.id);
+    expect(openProjectPush({ project: STUDIO_FACTORY.id }, listed)).toBe(STUDIO_FACTORY.id);
+    for (const d of [null, undefined, {}, [], LOCAL_FACTORY.id, { project: 'unlisted' }, { project: 1 }, { project: LOCAL_FACTORY.id, id: '090-a' }, { project: LOCAL_FACTORY.id, extra: 1 }, { pid: LOCAL_FACTORY.id }]) {
+      expect({ d, pid: openProjectPush(d, listed) }).toEqual({ d, pid: null });
+    }
+  });
+
+  test('the board subscribes to openproject and selects the project, as its sidebar row does', () => {
+    const app = readFileSync(join(import.meta.dir, 'App.svelte'), 'utf8');
+    expect(app).toContain('const offOpenProject = subscribe?.(OPEN_PROJECT_EVENT, (data) => {');
+    expect(app).toContain('const pid = openProjectPush(data, ui.projects);');
+    expect(app).toContain('if (pid !== null) select(pid);');
+    expect(app).toContain('offOpenProject?.();');
   });
 });
 
