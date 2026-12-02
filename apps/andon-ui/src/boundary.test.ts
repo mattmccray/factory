@@ -157,7 +157,7 @@ describe('Andon never writes job state (026 AC5)', () => {
       "call, api, [SET_SETTING_METHOD, { key: 'mergedHidden', value: hidden }]",
     ]);
     // The mini view caller (092, 100): its three fixed method names, each call site passing one of
-    // them and only a pill's `{ project, job }`, nothing, or the glass's `{ height }`; the board's job
+    // them and only a pill's `{ project, job }`, nothing, or the page's `{ width, height }` (104); the board's job
     // and epic menu methods with `{ project, job }`, `{ project, epic }`, or null (disarm); and Tiny's
     // own window drag (`win.startDrag`, already in the gate), with no arguments.
     const widget = read(join(import.meta.dir, 'widget.ts'));
@@ -167,7 +167,7 @@ describe('Andon never writes job state (026 AC5)', () => {
     expect([...widget.matchAll(/Reflect\.apply\(([^;]*?)\)\)/g)].map((m) => m[1])).toEqual([
       'call, api, [OPEN_JOB_METHOD, { project, job }]',
       'call, api, [SHOW_ANDON_METHOD, null]',
-      'call, api, [FIT_WIDGET_METHOD, { height }]',
+      'call, api, [FIT_WIDGET_METHOD, { width, height }]',
       "call, api, m === null ? [JOB_MENU_METHOD, null] : m.kind === 'job' ? [JOB_MENU_METHOD, { project: m.project, job: m.job }] : [EPIC_MENU_METHOD, { project: m.project, epic: m.epic }]",
     ]);
     expect([...widget.matchAll(/Reflect\.apply\(([^;]*?)\);/g)].map((m) => m[1])).toEqual(['el.getAttribute, el, [name]', 'startDrag, win, []']);

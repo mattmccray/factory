@@ -1,14 +1,15 @@
 // Mini mode's backend methods, runtime-neutral: their names, the window check each makes first, and
 // the checks on what the pages send. The mini page names a project id and a job id (a pill's click:
-// `openJob`), nothing (a double-click on the glass or its expand button: `showAndon`), or its glass's
-// height (`fitWidget`, after a render that changed it and after a drag), and nothing else; the main
+// `openJob`), nothing (a double-click on the glass or its expand button: `showAndon`), or its own
+// width and its content's natural height (`fitWidget`, after a render or a resize that changed them,
+// and after a drag), and nothing else; the main
 // window's page names nothing (its shrink button: `enterMini`). backend.ts answers the first three
 // only for the mini window and `enterMini` only for the main window; it leaves mini mode and asks the
 // main window's page to select the job (the `openjob` event, a request the page checks), sizes the
 // mini window, remembers where it sits, and enters mini mode.
 // The id checks are reimplemented here, on purpose: contract code must not run in the Mac app
 // (boundary.test.ts).
-import { MINI_WINDOW_ID, WIDGET_MAX_HEIGHT, WIDGET_MIN_HEIGHT } from './appmenu';
+import { MINI_WINDOW_ID, WIDGET_MAX_HEIGHT, WIDGET_MAX_WIDTH, WIDGET_MIN_HEIGHT, WIDGET_MIN_WIDTH } from './appmenu';
 import { JOB_ID_PATTERN } from './jobmenu';
 import { isRecord } from './state';
 
@@ -47,12 +48,22 @@ export function openJobRequest(params: unknown): OpenJobRequest | null {
 /** The payload of the open-job event to the main window's page: the job's route ref (`{ project, id }`), nothing else. */
 export const openJobPayload = (req: OpenJobRequest): { project: string; id: string } => ({ project: req.project, id: req.job });
 
-/** The page's fit request: exactly a whole-point `height` within the mini view's bounds. Null for anything else. */
-export function fitRequest(params: unknown): { height: number } | null {
+/** What the page asks the mini window's size to be: its own width and its content's natural height. */
+export interface FitRequest {
+  width: number;
+  height: number;
+}
+
+const whole = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isInteger(v) && v >= lo && v <= hi;
+
+/** The page's fit request: exactly a whole-point `width` within 240–640 and a whole-point `height`
+ *  within the mini view's height bounds. Null for anything else (a missing, extra, fractional, or
+ *  out-of-range field). */
+export function fitRequest(params: unknown): FitRequest | null {
   if (!isRecord(params)) return null;
-  const keys = Object.keys(params);
-  if (keys.length !== 1 || keys[0] !== 'height') return null;
-  const { height } = params;
-  if (typeof height !== 'number' || !Number.isInteger(height) || height < WIDGET_MIN_HEIGHT || height > WIDGET_MAX_HEIGHT) return null;
-  return { height };
+  const keys = Object.keys(params).sort();
+  if (keys.length !== 2 || keys[0] !== 'height' || keys[1] !== 'width') return null;
+  const { width, height } = params;
+  if (!whole(width, WIDGET_MIN_WIDTH, WIDGET_MAX_WIDTH) || !whole(height, WIDGET_MIN_HEIGHT, WIDGET_MAX_HEIGHT)) return null;
+  return { width, height };
 }

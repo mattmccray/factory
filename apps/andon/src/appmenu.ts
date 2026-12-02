@@ -454,18 +454,27 @@ export function placeOnMain(state: MainPlacementState, size: string): Point | nu
 // place of the hidden main window. It is transparent and frameless with no window controls, a
 // non-activating panel (so it is kept out of the Window menu's window list and ⌘` cycling), and,
 // once open, at the `floating` level (above normal windows) on every Space, fullscreen apps
-// included, never click-through. Its place is remembered per display (the desk widget's places, so
-// they carry over); the first time, it opens in the top-right corner of the main window's display.
+// included, never click-through. Its width is resized by hand within 240–640 points (the height
+// follows the page's content, up to a cap from its display). Its place and its width are remembered
+// per display (the desk widget's places, so they carry over); the first time, it opens 332 points
+// wide in the top-right corner of the main window's display.
 
 /** The mini window's id: Tiny's api meta names it, and only calls from it are answered (widget.ts). */
 export const MINI_WINDOW_ID = 'mini';
 export const MINI_TITLE = 'Andon Mini';
-/** Fixed width; the page fits the height to its rows (`fitWidget`), between these bounds. */
+/** The width it opens at the first time on a display (no width remembered there). The width is
+ *  resized by hand (Tiny's native edge grips) within these bounds; the page reports its own width,
+ *  clamped to them, with its content height (`fitWidget`), and the window is set to exactly that. */
 export const WIDGET_WIDTH = 332;
+export const WIDGET_MIN_WIDTH = 240;
+export const WIDGET_MAX_WIDTH = 640;
+/** The height follows the page's content, between these bounds (and the display's cap: `widgetHeightCap`). */
 export const WIDGET_MIN_HEIGHT = 48;
 export const WIDGET_MAX_HEIGHT = 720;
-/** The size it opens at, before its page reports its height: the nearly empty glass panel. */
-export const WIDGET_SIZE = `${WIDGET_WIDTH}x64`;
+/** The height it opens at, before its page reports its own: the nearly empty glass panel. */
+export const WIDGET_OPEN_HEIGHT = 64;
+/** The size it opens at the first time on a display. */
+export const WIDGET_SIZE = `${WIDGET_WIDTH}x${WIDGET_OPEN_HEIGHT}`;
 /** The query that tells the page it is the mini view (in the Mac app). */
 export const MINI_QUERY = '?shell=mac&view=mini';
 /** The store key holding where the mini view sits on each display (the desk widget's key, kept so
@@ -488,15 +497,16 @@ export interface MiniWindowOptions {
   y?: number;
 }
 
-/** How the mini window opens: frameless and transparent with no window controls, so only the
- *  page's glass shows; a non-activating panel (open-time only in Tiny), which keeps it out of the
+/** How the mini window opens, at `width` (its display's remembered width; 332 the first time) and
+ *  the nearly empty panel's height: frameless and transparent with no window controls, so only the
+ *  page's glass shows (resizable, so Tiny's native edge grips resize its width); a non-activating panel (open-time only in Tiny), which keeps it out of the
  *  Window menu's window list and ⌘` cycling; the first click reaches the page (a pill or the glass);
  *  not a child of the main window (it stays up while the board is hidden). */
-export const miniWindow = (port: number, at: Point | null = null): MiniWindowOptions => {
+export const miniWindow = (port: number, at: Point | null = null, width: number = WIDGET_WIDTH): MiniWindowOptions => {
   const base: MiniWindowOptions = {
     page: miniUrl(port),
     title: MINI_TITLE,
-    size: WIDGET_SIZE,
+    size: `${widgetWidth(width) ?? WIDGET_WIDTH}x${WIDGET_OPEN_HEIGHT}`,
     chrome: { frame: false, windowControls: [], transparent: true, vibrancy: false, panel: true, acceptsFirstMouse: true },
   };
   return at === null ? base : { ...base, x: at.x, y: at.y };
@@ -519,11 +529,32 @@ export interface WidgetScreen extends Rect {
   visible: Rect;
 }
 
+/** The whole width within the mini view's bounds, for a finite number (rounded, then clamped);
+ *  null for anything else. */
+export function widgetWidth(v: unknown): number | null {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return null;
+  return Math.min(WIDGET_MAX_WIDTH, Math.max(WIDGET_MIN_WIDTH, Math.round(v)));
+}
+
+/** The tallest the mini window gets on a display: the smaller of `WIDGET_MAX_HEIGHT` and the
+ *  display's visible height minus twice `WIDGET_MARGIN`, never below `WIDGET_MIN_HEIGHT`, in whole
+ *  points. No usable visible frame: `WIDGET_MAX_HEIGHT`. */
+export function widgetHeightCap(visible: Rect | null): number {
+  if (visible === null || !usable(visible)) return WIDGET_MAX_HEIGHT;
+  return Math.max(WIDGET_MIN_HEIGHT, Math.min(WIDGET_MAX_HEIGHT, Math.floor(visible.height - 2 * WIDGET_MARGIN)));
+}
+
+/** Where the mini view was on a display: its top-left relative to the display's frame, and its
+ *  width there (absent: none remembered, it opens at `WIDGET_WIDTH`). */
+export interface Spot extends Point {
+  width?: number;
+}
+
 /** Where the mini view was left: on each display (by its uid), its top-left relative to that display's
- *  frame, and the display it was on last. */
+ *  frame and its width there, and the display it was on last. */
 export interface WidgetPlaces {
   last: string | null;
-  spots: Record<string, Point>;
+  spots: Record<string, Spot>;
 }
 
 export const NO_PLACES: Readonly<WidgetPlaces> = { last: null, spots: {} };
@@ -537,27 +568,36 @@ const finitePoint = (v: unknown): Point | null => {
   return typeof x === 'number' && typeof y === 'number' && Number.isFinite(x) && Number.isFinite(y) ? { x: Math.round(x), y: Math.round(y) } : null;
 };
 
-/** The stored places, narrowed: a malformed store (or none) is no places; a malformed entry is dropped. */
+/** A spot: the point, with the width when there is a usable one. */
+const spotOf = (p: Point, width: number | null): Spot => (width === null ? p : { ...p, width });
+
+/** The stored places, narrowed: a malformed store (or none) is no places; a malformed entry is
+ *  dropped. A spot's width is kept whole within the bounds (clamped), or dropped when it isn't a
+ *  finite number (the spot keeps its place); a spot stored before widths were remembered has none. */
 export function storedPlaces(v: unknown): WidgetPlaces {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return { last: null, spots: {} };
   const last: unknown = Reflect.get(v, 'last');
   const raw: unknown = Reflect.get(v, 'spots');
-  const kept: Array<[string, Point]> = [];
+  const kept: Array<[string, Spot]> = [];
   if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
     for (const [uid, spot] of Object.entries(raw)) {
       const p = finitePoint(spot);
-      if (uid !== '' && p !== null) kept.push([uid, p]);
+      if (uid === '' || p === null || typeof spot !== 'object' || spot === null) continue;
+      kept.push([uid, spotOf(p, widgetWidth(Reflect.get(spot, 'width')))]);
     }
   }
   // own data properties only (a uid such as `__proto__` stays an ordinary key)
   return { last: typeof last === 'string' && last !== '' ? last : null, spots: Object.fromEntries(kept.slice(-MAX_PLACES)) };
 }
 
-/** The places after the mini view was seen at `local` (relative to its display's frame) on display `uid`. */
-export function rememberPlace(places: WidgetPlaces, uid: string, local: Point): WidgetPlaces {
+/** The places after the mini view was seen at `local` (relative to its display's frame) on display
+ *  `uid`, `width` wide (whole, within the bounds). No usable width: the width remembered there, if any. */
+export function rememberPlace(places: WidgetPlaces, uid: string, local: Point, width: number | null = null): WidgetPlaces {
   const p = finitePoint(local);
   if (uid === '' || p === null) return places;
-  const kept: Array<[string, Point]> = [...Object.entries(places.spots).filter(([k]) => k !== uid), [uid, p]];
+  const was = Object.hasOwn(places.spots, uid) ? places.spots[uid]?.width : undefined;
+  const w = widgetWidth(width) ?? was ?? null;
+  const kept: Array<[string, Spot]> = [...Object.entries(places.spots).filter(([k]) => k !== uid), [uid, spotOf(p, w)]];
   return { last: uid, spots: Object.fromEntries(kept.slice(-MAX_PLACES)) }; // the newest last; the oldest give way
 }
 
@@ -572,14 +612,20 @@ function clampAxis(at: number, len: number, lo: number, span: number): number {
 
 const usable = (r: Rect): boolean => [r.x, r.y, r.width, r.height].every(Number.isFinite) && r.width > 0 && r.height > 0;
 
+/** Where the mini window opens: its top-left and its width. */
+export interface WidgetPlacement extends Point {
+  width: number;
+}
+
 /**
- * Where the mini view opens: on the display it was left on last (when that display is connected),
- * else `home` (the uid of the display the main window is on, when connected), else the main display.
- * On that display, at its remembered spot when there is one, kept inside the display's visible frame;
- * else in the visible frame's top-right corner, `WIDGET_MARGIN` in from its edges. Null when no
- * display gives a usable frame: the window opens where Tiny puts it.
+ * Where the mini view opens, `height` tall: on the display it was left on last (when that display is
+ * connected), else `home` (the uid of the display the main window is on, when connected), else the
+ * main display. On that display, at the width remembered there (`WIDGET_WIDTH` when none), and at its
+ * remembered spot when there is one, kept inside the display's visible frame at that width; else in
+ * the visible frame's top-right corner, `WIDGET_MARGIN` in from its edges. Null when no display gives
+ * a usable frame: the window opens where Tiny puts it.
  */
-export function widgetPlacement(screens: readonly WidgetScreen[], places: WidgetPlaces, size: Size, home: string | null = null): Point | null {
+export function widgetPlacement(screens: readonly WidgetScreen[], places: WidgetPlaces, height: number, home: string | null = null): WidgetPlacement | null {
   const ok = screens.filter((s) => usable(s) && usable(s.visible));
   const lastOn = places.last === null ? undefined : ok.find((s) => s.uid === places.last);
   const homeOn = home === null ? undefined : ok.find((s) => s.uid === home);
@@ -587,8 +633,9 @@ export function widgetPlacement(screens: readonly WidgetScreen[], places: Widget
   if (screen === undefined) return null;
   const v = screen.visible;
   const spot = Object.hasOwn(places.spots, screen.uid) ? places.spots[screen.uid] : undefined;
+  const width = widgetWidth(spot?.width) ?? WIDGET_WIDTH;
   if (spot !== undefined) {
-    return { x: clampAxis(screen.x + spot.x, size.width, v.x, v.width), y: clampAxis(screen.y + spot.y, size.height, v.y, v.height) };
+    return { x: clampAxis(screen.x + spot.x, width, v.x, v.width), y: clampAxis(screen.y + spot.y, height, v.y, v.height), width };
   }
-  return { x: clampAxis(v.x + v.width - size.width - WIDGET_MARGIN, size.width, v.x, v.width), y: clampAxis(v.y + WIDGET_MARGIN, size.height, v.y, v.height) };
+  return { x: clampAxis(v.x + v.width - width - WIDGET_MARGIN, width, v.x, v.width), y: clampAxis(v.y + WIDGET_MARGIN, height, v.y, v.height), width };
 }
