@@ -283,17 +283,17 @@ export function shellMode(search: string): ShellMode {
   return new URLSearchParams(search).get('shell') === 'mac' ? 'mac' : 'browser';
 }
 
-/** What the page shows: the board, or (in the Mac app's Settings, About, or desk widget window) the
- *  settings, about, or widget view. */
-export type AppView = 'board' | 'settings' | 'about' | 'widget';
+/** What the page shows: the board, or (in the Mac app's Settings, About, or mini window) the
+ *  settings, about, or mini view. */
+export type AppView = 'board' | 'settings' | 'about' | 'mini';
 
 /** `?shell=mac&view=settings` is the settings view, `?shell=mac&view=about` the about view, and
- *  `?shell=mac&view=widget` the desk widget (092); every other URL (a plain browser with any `view`
- *  too) is the board. */
+ *  `?shell=mac&view=mini` mini mode's view; every other URL (a plain browser with any `view` too)
+ *  is the board. */
 export function appView(search: string): AppView {
   if (shellMode(search) !== 'mac') return 'board';
   const view = new URLSearchParams(search).get('view');
-  if (view === 'settings' || view === 'about' || view === 'widget') return view;
+  if (view === 'settings' || view === 'about' || view === 'mini') return view;
   return 'board';
 }
 
@@ -318,13 +318,11 @@ export const INSPECTOR_EVENT = 'inspector';
 /** The event the Mac app pushes for File → New Exploration… and a project's right-click New
  *  Exploration… and Run Next: `{ action, project }`, a request the page checks (startwork.ts `startWorkPush`). */
 export const START_WORK_EVENT = 'startwork';
-/** The event the Mac app pushes with the Desk Widget setting (092): `{ on: boolean }`. The Settings view hears it. */
-export const DESK_WIDGET_EVENT = 'deskwidget';
-/** The event the Mac app pushes to the main window when a desk widget pill is clicked (092):
+/** The event the Mac app pushes to the main window when a mini view pill is clicked:
  *  `{ project, id }`, a request the page checks (widget.ts `openJobPush`), then selects that job. */
 export const OPEN_JOB_EVENT = 'openjob';
 /** Every event the pages subscribe to: tinyjs.json's api gate names each as `event.<name>`, in this order. */
-export const PUSHED_EVENTS: readonly string[] = [STATUS_BAR_EVENT, WHATS_NEW_EVENT, MERGED_EVENT, NEEDS_ME_EVENT, SETTLED_EVENT, BACKLOG_EVENT, SIDEBAR_EVENT, INSPECTOR_EVENT, START_WORK_EVENT, DESK_WIDGET_EVENT, OPEN_JOB_EVENT];
+export const PUSHED_EVENTS: readonly string[] = [STATUS_BAR_EVENT, WHATS_NEW_EVENT, MERGED_EVENT, NEEDS_ME_EVENT, SETTLED_EVENT, BACKLOG_EVENT, SIDEBAR_EVENT, INSPECTOR_EVENT, START_WORK_EVENT, OPEN_JOB_EVENT];
 
 /** What the page does for a View menu event. */
 export type MenuEventAction = 'toggle-needs' | 'open-settled' | 'open-backlog' | 'toggle-sidebar' | 'toggle-inspector';
@@ -415,6 +413,31 @@ export function viewStateCaller(mode: ShellMode, host: unknown): ViewReporter | 
       if (r instanceof Promise) r.catch(() => undefined);
     } catch {
       // the Mac app couldn't take it: the labels stay as they were
+    }
+  };
+}
+
+// ---- the shrink button: enter mini mode ----
+
+/** The Mac app backend method the main window's shrink button calls (no params): enter mini mode. */
+export const ENTER_MINI_METHOD = 'enterMini';
+
+/**
+ * How the main window's shrink button asks for mini mode: Tiny's backend call, found by narrowing
+ * the page's `window.tiny` (passed in as `unknown`), only ever with ENTER_MINI_METHOD and no params.
+ * A failed or refused call is ignored. Null in a browser, or when it isn't there (no button shows).
+ */
+export function enterMiniCaller(mode: ShellMode, host: unknown): (() => void) | null {
+  if (mode !== 'mac' || !isRecord(host) || !isRecord(host.api)) return null;
+  const api = host.api;
+  const call = api.call;
+  if (typeof call !== 'function') return null;
+  return () => {
+    try {
+      const r: unknown = Reflect.apply(call, api, [ENTER_MINI_METHOD, null]);
+      if (r instanceof Promise) r.catch(() => undefined);
+    } catch {
+      // the Mac app couldn't take it: the full app stays
     }
   };
 }

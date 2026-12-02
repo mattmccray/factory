@@ -328,7 +328,7 @@ It replaces the drawer. From top to bottom:
      closed span yet).
    - A job with nothing recorded (before tracking) has no orchestrator row and no Usage summary,
      so it looks as it did except for `—` in the Tokens column.
-   - The board's tokens and their hover popover (section 6), the desk widget, and the Settled
+   - The board's tokens and their hover popover (section 6), the mini view, and the Settled
      sheet don't change: token spend shows only in the inspector.
 
 The docs reload when the job's `updated` changes (as today). ↑ and ↓ move between files.

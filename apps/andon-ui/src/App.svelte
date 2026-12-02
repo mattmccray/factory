@@ -105,6 +105,7 @@
     SIDEBAR_EVENT,
     STATUS_BAR_EVENT,
     WHATS_NEW_EVENT,
+    enterMiniCaller,
     footer,
     frame,
     menuEventAction,
@@ -222,7 +223,7 @@
     // File → New Exploration… and a project's right-click New Exploration… and Run Next: a request,
     // checked against the listed projects; anything else does nothing.
     const offStartWork = subscribe?.(START_WORK_EVENT, (data) => onstartwork(data));
-    // A desk widget pill's click (092): the Mac app shows this window and asks for that job; the
+    // A mini view pill's click (100): the Mac app leaves mini mode, shows this window, and asks for that job; the
     // request is checked against the listed projects, and a job not on the board does nothing.
     const offOpenJob = subscribe?.(OPEN_JOB_EVENT, (data) => {
       const ref = openJobPush(data, ui.projects);
@@ -328,6 +329,8 @@
   // inspector whenever one changes, for any reason (the menu, `n`, closing the inspector, a narrow
   // window hiding the sidebar). A browser has no caller.
   const reportView = viewStateCaller(mode, Reflect.get(window, 'tiny'));
+  // The title area's shrink button (Mac app only): enter mini mode.
+  const enterMini = enterMiniCaller(mode, Reflect.get(window, 'tiny'));
   $effect(() => {
     reportView?.({ needsMe: needs, sidebarShown: sidebarOpen, inspectorOpen });
   });
@@ -742,6 +745,7 @@
       onsettled={() => openSettled(null)}
       onbacklog={() => openBacklog(null)}
       onopenpage={openPage}
+      onshrink={enterMini}
     />
     <main>
       {#if errors.length > 0}

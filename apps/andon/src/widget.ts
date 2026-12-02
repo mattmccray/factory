@@ -1,22 +1,26 @@
-// The desk widget's three backend methods (092), runtime-neutral: their names, the window check each
-// makes first, and the checks on what the widget page sends. The page names a project id and a job id
-// (a pill's click: `openJob`), nothing (a click elsewhere on the glass: `showAndon`), or its glass's
-// height (`fitWidget`, after a render that changed it and after a drag), and nothing else. backend.ts
-// answers each only for the widget window, shows the main window and asks its page to select the job
-// (the `openjob` event, a request the page checks), sizes the window, and remembers where it sits.
+// Mini mode's backend methods, runtime-neutral: their names, the window check each makes first, and
+// the checks on what the pages send. The mini page names a project id and a job id (a pill's click:
+// `openJob`), nothing (a double-click on the glass or its expand button: `showAndon`), or its glass's
+// height (`fitWidget`, after a render that changed it and after a drag), and nothing else; the main
+// window's page names nothing (its shrink button: `enterMini`). backend.ts answers the first three
+// only for the mini window and `enterMini` only for the main window; it leaves mini mode and asks the
+// main window's page to select the job (the `openjob` event, a request the page checks), sizes the
+// mini window, remembers where it sits, and enters mini mode.
 // The id checks are reimplemented here, on purpose: contract code must not run in the Mac app
 // (boundary.test.ts).
-import { WIDGET_MAX_HEIGHT, WIDGET_MIN_HEIGHT, WIDGET_WINDOW_ID } from './appmenu';
+import { MINI_WINDOW_ID, WIDGET_MAX_HEIGHT, WIDGET_MIN_HEIGHT } from './appmenu';
 import { JOB_ID_PATTERN } from './jobmenu';
 import { isRecord } from './state';
 
-/** The widget page's three backend methods (tinyjs.json's `api` gate names each). */
+/** The mini page's three backend methods (tinyjs.json's `api` gate names each). */
 export const OPEN_JOB_METHOD = 'openJob';
 export const SHOW_ANDON_METHOD = 'showAndon';
 export const FIT_WIDGET_METHOD = 'fitWidget';
+/** The main window's shrink button: enter mini mode (no params). */
+export const ENTER_MINI_METHOD = 'enterMini';
 
-/** The call came from the desk widget window: Tiny's api meta names its id. Anything else is refused. */
-export const fromWidgetWindow = (meta: unknown): boolean => isRecord(meta) && meta.window === WIDGET_WINDOW_ID;
+/** The call came from the mini window: Tiny's api meta names its id. Anything else is refused. */
+export const fromMiniWindow = (meta: unknown): boolean => isRecord(meta) && meta.window === MINI_WINDOW_ID;
 
 /** A project id as the service lists it: 12 hex digits (the hash of its root), and, for a project on
  *  another machine, `@` and that machine's name (lowercase letters, digits, and inner hyphens). */
@@ -43,7 +47,7 @@ export function openJobRequest(params: unknown): OpenJobRequest | null {
 /** The payload of the open-job event to the main window's page: the job's route ref (`{ project, id }`), nothing else. */
 export const openJobPayload = (req: OpenJobRequest): { project: string; id: string } => ({ project: req.project, id: req.job });
 
-/** The page's fit request: exactly a whole-point `height` within the widget's bounds. Null for anything else. */
+/** The page's fit request: exactly a whole-point `height` within the mini view's bounds. Null for anything else. */
 export function fitRequest(params: unknown): { height: number } | null {
   if (!isRecord(params)) return null;
   const keys = Object.keys(params);

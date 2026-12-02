@@ -6,6 +6,7 @@
   // the Needs Me toggle (§10) sit before Settled; `/` focuses the field and `n` flips the toggle.
   // The Backlog button (brief andon-backlog-ui) opens the whole Backlog sheet; under a search, the
   // queued and exploring items whose titles match are listed below the field, each opening its page.
+  // In the Mac app, a shrink button at the end enters mini mode (100); in a browser there is none.
   import type { BacklogHit, DocRef } from './backlog';
   import type { Subtitle } from './sidebar';
 
@@ -31,6 +32,8 @@
     onsettled: () => void;
     onbacklog: () => void;
     onopenpage: (ref: DocRef) => void;
+    /** The shrink button: enter mini mode. Null (no button) outside the Mac app. */
+    onshrink: (() => void) | null;
   }
   let {
     title,
@@ -54,6 +57,7 @@
     onsettled,
     onbacklog,
     onopenpage,
+    onshrink,
   }: Props = $props();
 
   // The results list shows while focus is in the search (its field or the list itself).
@@ -125,4 +129,9 @@
   <button class="tb icon ins" type="button" aria-controls="inspector" aria-expanded={inspectorOpen} aria-label="Inspector: {selected ?? 'Nothing selected'}" title={`${inspectorOpen ? 'Hide' : 'Show'} the inspector — ${selected ?? 'Nothing selected'}`} onclick={ontoggleinspector}>
     <svg class="i" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2" /><path d="M10 3v10" /></svg>
   </button>
+  {#if onshrink !== null}
+    <button class="tb icon shrink" type="button" aria-label="Mini Mode" aria-keyshortcuts="Meta+Shift+M" title="Shrink to Mini Mode (⇧⌘M)" onclick={onshrink}>
+      <svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 2.5 9.5 6.5M9.5 3v3.5H13M2.5 13.5l4-4M6.5 13V9.5H3" /></svg>
+    </button>
+  {/if}
 </header>

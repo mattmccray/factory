@@ -122,7 +122,7 @@ describe('Andon never writes job state (026 AC5)', () => {
     }
   });
 
-  test("the page calls the Mac app's backend in nine places only, each with its own fixed method names (032, 033, 035, 036, 040, 063, 065, 068, 076, 092)", () => {
+  test("the page calls the Mac app's backend in nine places only, each with its own fixed method names (032, 033, 035, 036, 040, 063, 065, 068, 076, 092, 100)", () => {
     // Every mention of Tiny's `api.call` (or a `'call'` key) across the page's sources.
     const hits: { file: string; hit: string }[] = [];
     for (const file of sources) {
@@ -136,6 +136,7 @@ describe('Andon never writes job state (026 AC5)', () => {
       { file: 'projectmenu.ts', hit: 'api.call' },
       { file: 'settings.ts', hit: 'api.call' },
       { file: 'sidebar.ts', hit: 'api.call' },
+      { file: 'sidebar.ts', hit: 'api.call' }, // 100: the shrink button's enterMini
       { file: 'startwork.ts', hit: 'api.call' },
       { file: 'widget.ts', hit: 'api.call' },
     ]);
@@ -154,11 +155,11 @@ describe('Andon never writes job state (026 AC5)', () => {
       "call, api, [SET_SETTING_METHOD, { key: 'statusBarHidden', value: hidden }]",
       "call, api, [SET_SETTING_METHOD, { key: 't3Handoff', value: mode }]",
       "call, api, [SET_SETTING_METHOD, { key: 'mergedHidden', value: hidden }]",
-      "call, api, [SET_SETTING_METHOD, { key: 'deskWidget', value: on }]",
     ]);
-    // The desk widget caller (092): its three fixed method names, each call site passing one of them
-    // and only a pill's `{ project, job }`, nothing, or the glass's `{ height }`; and Tiny's own
-    // window drag (`win.startDrag`, already in the gate), with no arguments.
+    // The mini view caller (092, 100): its three fixed method names, each call site passing one of
+    // them and only a pill's `{ project, job }`, nothing, or the glass's `{ height }`; the board's job
+    // and epic menu methods with `{ project, job }`, `{ project, epic }`, or null (disarm); and Tiny's
+    // own window drag (`win.startDrag`, already in the gate), with no arguments.
     const widget = read(join(import.meta.dir, 'widget.ts'));
     expect(widget).toContain("export const OPEN_JOB_METHOD = 'openJob';");
     expect(widget).toContain("export const SHOW_ANDON_METHOD = 'showAndon';");
@@ -167,8 +168,9 @@ describe('Andon never writes job state (026 AC5)', () => {
       'call, api, [OPEN_JOB_METHOD, { project, job }]',
       'call, api, [SHOW_ANDON_METHOD, null]',
       'call, api, [FIT_WIDGET_METHOD, { height }]',
+      "call, api, m === null ? [JOB_MENU_METHOD, null] : m.kind === 'job' ? [JOB_MENU_METHOD, { project: m.project, job: m.job }] : [EPIC_MENU_METHOD, { project: m.project, epic: m.epic }]",
     ]);
-    expect([...widget.matchAll(/Reflect\.apply\(([^;]*?)\);/g)].map((m) => m[1])).toEqual(['startDrag, win, []']);
+    expect([...widget.matchAll(/Reflect\.apply\(([^;]*?)\);/g)].map((m) => m[1])).toEqual(['el.getAttribute, el, [name]', 'startDrag, win, []']);
     // The view-state reporter (063): its one fixed method name, and the one call site passes it and
     // only the three booleans. sidebar.ts's other Reflect.apply calls are the push subscriber's.
     const sidebar = read(join(import.meta.dir, 'sidebar.ts'));
@@ -178,7 +180,10 @@ describe('Andon never writes job state (026 AC5)', () => {
       'on, api, [event, fn]',
       'off, undefined, []',
       'call, api, [VIEW_STATE_METHOD, { needsMe, sidebarShown, inspectorOpen }]',
+      'call, api, [ENTER_MINI_METHOD, null]',
     ]);
+    // The shrink button's caller (100): its one fixed method name, with no params.
+    expect(sidebar).toContain("export const ENTER_MINI_METHOD = 'enterMini';");
     // The hand-off caller (036): its one fixed method name, and the one call site passes it and the
     // request (a project id, a job id, an action, and a note: HandoffRequest), never a command.
     const handoff = read(join(import.meta.dir, 'handoff.ts'));
@@ -215,11 +220,11 @@ describe('Andon never writes job state (026 AC5)', () => {
     }
   });
 
-  test("the page hears exactly the Mac app's pushed events its api gate names: statusbar and whatsnew (059), the View menu's (063), Show Backlog…'s (067), startwork (075), and deskwidget and openjob (092)", () => {
+  test("the page hears exactly the Mac app's pushed events its api gate names: statusbar and whatsnew (059), the View menu's (063), Show Backlog…'s (067), startwork (075), and openjob (092; deskwidget gone, 100)", () => {
     expect(STATUS_BAR_EVENT).toBe('statusbar');
     expect(WHATS_NEW_EVENT).toBe('whatsnew');
     expect(START_WORK_EVENT).toBe('startwork');
-    expect(PUSHED_EVENTS).toEqual(['statusbar', 'whatsnew', 'merged', 'needsme', 'settled', 'backlog', 'sidebar', 'inspector', 'startwork', 'deskwidget', 'openjob']);
+    expect(PUSHED_EVENTS).toEqual(['statusbar', 'whatsnew', 'merged', 'needsme', 'settled', 'backlog', 'sidebar', 'inspector', 'startwork', 'openjob']);
     const tiny: unknown = JSON.parse(read(join(app, '..', 'andon', 'tinyjs.json')));
     const gate = isRecord(tiny) && isRecord(tiny.api) && Array.isArray(tiny.api.enable) ? tiny.api.enable : [];
     expect(gate.filter((e): e is string => typeof e === 'string' && e.startsWith('event.'))).toEqual(PUSHED_EVENTS.map((e) => `event.${e}`));
@@ -227,9 +232,9 @@ describe('Andon never writes job state (026 AC5)', () => {
     // Every subscription goes through pushSubscriber with one of those names, in App.svelte only.
     const subs = [...read(join(import.meta.dir, 'App.svelte')).matchAll(/subscribe\?\.\((\w+),/g)].map((m) => m[1]);
     expect(subs).toEqual(['STATUS_BAR_EVENT', 'WHATS_NEW_EVENT', 'MERGED_EVENT', 'NEEDS_ME_EVENT', 'SETTLED_EVENT', 'BACKLOG_EVENT', 'SIDEBAR_EVENT', 'INSPECTOR_EVENT', 'START_WORK_EVENT', 'OPEN_JOB_EVENT']);
-    // The Settings view hears the Desk Widget setting (092); the desk widget page hears no event.
-    expect([...read(join(import.meta.dir, 'Settings.svelte')).matchAll(/subscribe\?\.\((\w+),/g)].map((m) => m[1])).toEqual(['STATUS_BAR_EVENT', 'MERGED_EVENT', 'DESK_WIDGET_EVENT']);
-    expect(read(join(import.meta.dir, 'DeskWidget.svelte'))).not.toContain('pushSubscriber');
+    // The Settings view hears the status bar and Merged column (no desk widget setting, 100); the mini page hears no event.
+    expect([...read(join(import.meta.dir, 'Settings.svelte')).matchAll(/subscribe\?\.\((\w+),/g)].map((m) => m[1])).toEqual(['STATUS_BAR_EVENT', 'MERGED_EVENT']);
+    expect(read(join(import.meta.dir, 'MiniView.svelte'))).not.toContain('pushSubscriber');
   });
 
   test('Fetcher stays path-only', () => {

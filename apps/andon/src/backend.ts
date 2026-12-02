@@ -2,8 +2,8 @@
 // runtime-neutral logic (app.ts, autostart.ts, appmenu.ts) to Tiny's `app.tray`, `app.icon`,
 // `app.badge`, `app.notify`, `app.menu`, `app.store`, `app.push`, `app.shell`, `app.clipboard`,
 // `app.thumbnail` (the Open in apps' icons), `app.reload` (the no-service page: see noservice.ts), the
-// `app.win.open` and `app.windows` (the Settings and About windows), the `onTray`, `onMenu`, `onNavigate`, and
-// `onContextMenu` hooks, and the thirteen custom `api` methods, and to
+// `app.win.open` and `app.windows` (the Settings, About, and mini windows), the `onTray`, `onMenu`, `onNavigate`, and
+// `onContextMenu` hooks, and the fourteen custom `api` methods, and to
 // txiki's `tjs.spawn`, `tjs.stat`, and `tjs.remove` (for curl: see curl.ts, for a project's
 // right-click menu: see projectmenu.ts, for a job's: see jobmenu.ts, for the T3 Code hand-off:
 // see handoff.ts, and for starting work in T3 Code: see startwork.ts). `bun run
@@ -17,23 +17,26 @@
 // `getSettings` and `setSetting` (see settings.ts), which answer only when Tiny's api meta names the
 // Settings window, and `handOff` (see handoff.ts), which takes a project id, a job id, an action, and
 // a note, and answers only when the meta names the main window, and `jobMenu` (see jobmenu.ts),
-// which takes a project id and a job id and nothing else, and `setViewState` (the main window's
+// which takes a project id and a job id and nothing else, and answers only when the meta names the
+// main window or the mini window, and `setViewState` (the main window's
 // page reporting its Needs Me, sidebar, and inspector booleans, answered only for the main window),
 // the About window's `getAbout` (see about.ts), which answers only when the meta names the
 // About window, and `startWork` (see startwork.ts), which takes a project id, an action, and a slug,
 // a free-text line's title, or an idea, and answers only when the meta names the main window, and
 // the About window's `closeAbout` (Escape), which takes no params and closes only the About window
 // when the meta names it, and `epicMenu` (see epicmenu.ts), which takes a project id and an epic
-// slug and nothing else, and answers only when the meta names the main window, and the desk widget's
-// `openJob`, `showAndon`, and `fitWidget` (see widget.ts), which answer only when the meta names the
-// widget window: tinyjs.json's `api` gate denies the rest. The desk widget (092) is a window of its
-// own (appmenu.ts `widgetWindow`), opened and closed by the one remembered Desk Widget setting, which
-// the Window menu, the tray menu, and the Settings window show and change, kept in step; the Mac app
-// pushes the setting (`event.deskwidget`) and, for a pill's click, the job to select to the main
-// window's page (`event.openjob`, a request the page checks).
+// slug and nothing else, and answers only when the meta names the main window or the mini window,
+// the mini view's `openJob`, `showAndon`, and `fitWidget` (see widget.ts), which answer only when the
+// meta names the mini window, and the main window's `enterMini` (its shrink button), which takes no
+// params and answers only when the meta names the main window: tinyjs.json's `api` gate denies the
+// rest. Mini mode swaps two windows: entering it hides the main window (its page, frame, and state
+// kept as they are) and opens the mini window (appmenu.ts `miniWindow`); leaving it closes the mini
+// window and shows the main window. The mode is one remembered window state (`miniMode`), which the
+// Window menu's and the tray menu's Mini Mode items show, kept in step; for a pill's click, the Mac
+// app pushes the job to select to the main window's page (`event.openjob`, a request the page checks).
 /// <reference path="../types/tiny.d.ts" />
 /// <reference path="../types/tjs.d.ts" />
-import { QUIT_ID, SHOW_ID, trayNotice, withDeskWidget } from './badge';
+import { QUIT_ID, SHOW_ID, trayNotice, withMiniMode } from './badge';
 import type { TraySpec } from './badge';
 import { serviceUrl, DEFAULT_PORT, INSTALL_NOTICE, pageUrl, probeService, resolvePort, waitForService } from './autostart';
 import { curlArgv, responseFromCurl } from './curl';
@@ -48,22 +51,20 @@ import { noServicePage, windowLoad } from './noservice';
 import type { App } from './app';
 import { bringBackAction, oneAtATime, trayClickAction } from './trayclick';
 import {
-  DESK_WIDGET_EVENT,
-  DESK_WIDGET_ID,
-  DESK_WIDGET_KEY,
+  MINI_BEHAVIOR,
+  MINI_MODE_ID,
+  MINI_MODE_KEY,
+  MINI_WINDOW_ID,
   NO_PLACES,
   OPEN_JOB_EVENT,
-  WIDGET_BEHAVIOR,
   WIDGET_PLACES_KEY,
   WIDGET_SIZE,
   WIDGET_WIDTH,
-  WIDGET_WINDOW_ID,
-  deskWidgetPayload,
+  miniWindow,
   rememberPlace,
   storedOn,
   storedPlaces,
   widgetPlacement,
-  widgetWindow,
   ABOUT_SIZE,
   ABOUT_TITLE,
   ABOUT_WINDOW_ID,
@@ -95,9 +96,9 @@ import {
   viewLabelUpdates,
   whatsNewPayload,
 } from './appmenu';
-import type { AboutWindowOptions, Point, SettingsWindowOptions, ViewState, WidgetPlaces, WidgetScreen, WidgetWindowOptions } from './appmenu';
+import type { AboutWindowOptions, MiniWindowOptions, Point, SettingsWindowOptions, ViewState, WidgetPlaces, WidgetScreen } from './appmenu';
 import { aboutAnswer, fromAboutWindow, noParams } from './about';
-import { fitRequest, fromWidgetWindow, openJobPayload, openJobRequest } from './widget';
+import { fitRequest, fromMiniWindow, openJobPayload, openJobRequest } from './widget';
 import type { About } from './about';
 import { DEFAULT_HANDOFF_MODE, T3_HANDOFF_KEY, fromSettingsWindow, settingChange, settingsSnapshot, storedMode, viewStateParams } from './settings';
 import type { HandoffMode, Settings } from './settings';
@@ -134,7 +135,7 @@ export type MacApp = Pick<TinyApp, 'icon' | 'badge' | 'notify' | 'setHideOnClose
     clipboard: Pick<TinyApp['clipboard'], 'write'>;
     win: Pick<TinyApp['win'], 'open'>;
     window(id: string): MacWindow;
-    /** Every display (the desk widget's placement): the fields `widgetPlacement` reads, plus the session id a window state names. */
+    /** Every display (the mini view's placement): the fields `widgetPlacement` reads, plus the session id a window state names. */
     screens(): Promise<Array<WidgetScreen & Pick<TinyScreen, 'id'>>>;
   };
 /** The fields of a navigation event `onNavigate` reads. */
@@ -149,9 +150,9 @@ type TinyAppIsMacApp = Holds<TinyApp extends MacApp ? true : false>;
 type SettingsOptionsOpen = Holds<SettingsWindowOptions extends TinyOpenWindowOptions ? true : false>;
 /** Compile-time proof that the About window's options are options Tiny's `win.open` takes. */
 type AboutOptionsOpen = Holds<AboutWindowOptions extends TinyOpenWindowOptions ? true : false>;
-/** Compile-time proof that the desk widget window's options are options Tiny's `win.open` takes. */
-type WidgetOptionsOpen = Holds<WidgetWindowOptions extends TinyOpenWindowOptions ? true : false>;
-/** Compile-time proof that Tiny's screens are the screens the widget placement reads. */
+/** Compile-time proof that the mini window's options are options Tiny's `win.open` takes. */
+type MiniOptionsOpen = Holds<MiniWindowOptions extends TinyOpenWindowOptions ? true : false>;
+/** Compile-time proof that Tiny's screens are the screens the mini view's placement reads. */
 type ScreensAreWidgetScreens = Holds<TinyScreen extends WidgetScreen ? true : false>;
 
 // Fixed at build time by build.ts (`Bun.build` `define`): the repo the lantern images are read from.
@@ -177,11 +178,11 @@ export function setDock(app: MacApp, repo: string, look: DockLook): void {
   if (!app.icon(dockIcon(repo, look))) console.log(`andon: could not set the ${look} Dock icon`);
 }
 
-/** Sets the tray: the spec, with its menu showing the desk widget's state, and the lantern. The last
- *  one set is kept, so a desk widget change can set it again with the new checkmark. */
+/** Sets the tray: the spec, with its menu showing whether Andon is in mini mode, and the lantern. The
+ *  last one set is kept, so entering or leaving mini mode can set it again with the new checkmark. */
 export const setTray = (app: MacApp, repo: string, spec: TraySpec, running: boolean): void => {
   lastTray = { repo, spec, running };
-  app.tray.set({ ...withDeskWidget(spec, deskWidget), icon: trayIcon(repo, running), template: true });
+  app.tray.set({ ...withMiniMode(spec, miniMode), icon: trayIcon(repo, running), template: true });
 };
 
 /** No board to show (the service hasn't answered yet, or isn't installed): the idle look, no badge, and the notice. */
@@ -256,9 +257,9 @@ let serviceHttp: Http | null = null;
 let statusBarHidden = false;
 let mergedHidden = false;
 let view: ViewState = { ...DEFAULT_VIEW };
-/** The desk widget choice (092): read at init with the other two, and changed only through setDeskWidget. */
-let deskWidget = false;
-/** The last tray set (setTray), so a desk widget change can check its item in the tray menu. */
+/** Andon is in mini mode: read at init with the two choices, and changed only through enterMini and leaveMini. */
+let miniMode = false;
+/** The last tray set (setTray), so entering or leaving mini mode can check its item in the tray menu. */
 let lastTray: { repo: string; spec: TraySpec; running: boolean } | null = null;
 /** Settles once init has read the stored choices and set the menu bar. */
 let statusBarRead: Promise<void> = Promise.resolve();
@@ -273,24 +274,28 @@ async function readHidden(app: MacApp, key: string, what: string): Promise<boole
   }
 }
 
-/** The stored desk widget choice: exactly `true` is on; a store that fails reads as off. */
-async function readDeskWidget(app: MacApp): Promise<boolean> {
+/** The stored mini mode: exactly `true` is on; a store that fails reads as off (the full app). */
+async function readMiniMode(app: MacApp): Promise<boolean> {
   try {
-    return storedOn(await app.store.get(DESK_WIDGET_KEY));
+    return storedOn(await app.store.get(MINI_MODE_KEY));
   } catch (err) {
-    console.log(`andon: could not read the desk widget choice (${String(err)}); leaving it off`);
+    console.log(`andon: could not read whether Andon was in mini mode (${String(err)}); opening the full app`);
     return false;
   }
 }
 
-async function readStatusBar(app: MacApp): Promise<void> {
-  const [bar, merged, widget] = await Promise.all([readHidden(app, STATUS_BAR_KEY, 'status bar'), readHidden(app, MERGED_KEY, 'Merged column'), readDeskWidget(app)]);
+async function readStatusBar(app: MacApp, mine: number): Promise<void> {
+  const [bar, merged, mini] = await Promise.all([readHidden(app, STATUS_BAR_KEY, 'status bar'), readHidden(app, MERGED_KEY, 'Merged column'), readMiniMode(app)]);
   statusBarHidden = bar;
   mergedHidden = merged;
-  deskWidget = widget;
-  app.menu.set(appMenu({ statusBarHidden, mergedHidden, deskWidget, view }));
-  if (widget && lastTray !== null) setTray(app, lastTray.repo, lastTray.spec, lastTray.running); // check its tray item
-  void syncWidget(app);
+  // A launch in mini mode: hide the full app now; the mini view opens once the service answers.
+  const launchMini = mini && mine === lifecycle && !quitting;
+  miniMode = launchMini;
+  app.menu.set(appMenu({ statusBarHidden, mergedHidden, miniMode, view }));
+  if (!launchMini) return;
+  if (lastTray !== null) setTray(app, lastTray.repo, lastTray.spec, lastTray.running); // check its tray item
+  hideMain(app);
+  void syncMini(app);
 }
 
 const pushStatusBar = (app: MacApp): void => app.push(STATUS_BAR_EVENT, statusBarPayload(statusBarHidden));
@@ -330,68 +335,96 @@ async function toggleMerged(app: MacApp): Promise<void> {
   return setMerged(app, !mergedHidden);
 }
 
-// ---- the desk widget (092) ----
-// One remembered choice, on or off, changed from the Window menu, the tray menu, or the Settings
-// window through setDeskWidget, which writes it back, checks or unchecks the Window menu's and the
-// tray menu's items, pushes it to every window (the Settings window's checkbox follows), and opens or
-// closes the widget window. The window opens only once the service answers (its page is the
-// service's). Where it sits is remembered per display (appmenu.ts `widgetPlacement`): read when it
-// opens, and written each time its page reports a fit (after a drag, too) and when it closes.
+// ---- mini mode ----
+// One remembered window state, on or off (`miniMode`), entered from the Window menu (⇧⌘M), the tray
+// menu, or the main window's shrink button (`enterMini`), and left from those menu items, the tray
+// icon's click, Window → Andon (⌘0), or the mini view itself (`showAndon`, `openJob`). Entering hides
+// the main window (never a resize or a move: its page stays loaded, so its frame, selection, panes,
+// and scroll are kept) and opens the mini window; leaving remembers where the mini window sits,
+// closes it, and shows the main window. The full app and the mini window are never both shown. The
+// mini window opens only once the service answers (its page is the service's); entering before then
+// does nothing. Every path that shows the main window leaves mini mode first. Where the mini view
+// sits is remembered per display (appmenu.ts `widgetPlacement`): read when it opens, and written each
+// time its page reports a fit (after a drag, too) and when it closes.
 
-/** The service has answered in this lifecycle: the widget's page can load. */
+/** The service has answered in this lifecycle: the mini page can load. */
 let serviceUp = false;
-/** Where the widget sits on each display; null until read from the store. */
+/** Where the mini view sits on each display; null until read from the store. */
 let places: WidgetPlaces | null = null;
-/** Every open or close runs after the last one, so a quick on-off-on never opens two windows. */
-let widgetQueue: Promise<void> = Promise.resolve();
-/** This lifecycle opened the widget window and hasn't closed it. */
-let widgetShown = false;
+/** Every open or close runs after the last one, so a quick enter-leave-enter never opens two windows. */
+let miniQueue: Promise<void> = Promise.resolve();
+/** This lifecycle opened the mini window and hasn't closed it. */
+let miniShown = false;
 
-const pushDeskWidget = (app: MacApp): void => app.push(DESK_WIDGET_EVENT, deskWidgetPayload(deskWidget));
-
-/** The one path for a desk widget change, as setStatusBar is for the status bar: the state, the
- *  store, the Window menu's checkmark, the tray menu's, the push to every window, and the window.
- *  Setting the value it already holds changes nothing. */
-async function setDeskWidget(app: MacApp, on: boolean): Promise<void> {
-  await statusBarRead;
-  if (on === deskWidget) return;
-  deskWidget = on;
-  const saved = app.store.set(DESK_WIDGET_KEY, on);
-  app.menu.update(DESK_WIDGET_ID, { checked: on });
-  if (lastTray !== null) setTray(app, lastTray.repo, lastTray.spec, lastTray.running);
-  pushDeskWidget(app);
-  await syncWidget(app);
-  if (!(await saved)) console.log('andon: could not save the desk widget choice');
-}
-
-async function toggleDeskWidget(app: MacApp): Promise<void> {
-  await statusBarRead;
-  return setDeskWidget(app, !deskWidget);
-}
-
-/** Opens or closes the widget window to match the choice (open only once the service answers), after any open or close still running. */
-function syncWidget(app: MacApp): Promise<void> {
-  widgetQueue = widgetQueue.then(() => applyWidget(app)).catch((err: unknown) => console.log(`andon: the desk widget window failed (${String(err)})`));
-  return widgetQueue;
-}
-
-async function widgetOpen(app: MacApp): Promise<boolean> {
+/** Hides the main window alone (never the app, never a resize or move). */
+function hideMain(app: MacApp): void {
   try {
-    return (await app.windows()).includes(WIDGET_WINDOW_ID);
+    app.window('main').hide({ app: false });
+  } catch (err) {
+    console.log(`andon: could not hide the main window (${String(err)})`);
+  }
+}
+
+/** The Window menu's checkmark, the tray menu's, and the store, for a new mode. */
+function markMiniMode(app: MacApp, on: boolean): Promise<boolean> {
+  miniMode = on;
+  const saved = app.store.set(MINI_MODE_KEY, on);
+  app.menu.update(MINI_MODE_ID, { checked: on });
+  if (lastTray !== null) setTray(app, lastTray.repo, lastTray.spec, lastTray.running);
+  return saved;
+}
+
+/** Enter mini mode: hide the main window, then open the mini window. Already in it, quitting, or the
+ *  service not answering yet: nothing happens. */
+async function enterMiniMode(app: MacApp): Promise<void> {
+  await statusBarRead;
+  if (miniMode || !serviceUp || quitting) return;
+  const saved = markMiniMode(app, true);
+  hideMain(app);
+  await syncMini(app);
+  if (!(await saved)) console.log('andon: could not save mini mode');
+}
+
+/** Leave mini mode: remember where the mini window sits and close it. The caller shows the main
+ *  window after (showMain, bringBackMain). Not in mini mode: nothing happens. */
+async function leaveMiniMode(app: MacApp): Promise<void> {
+  await statusBarRead; // a launch in mini mode is known only once the stored mode is read
+  if (!miniMode) return;
+  const saved = markMiniMode(app, false);
+  await syncMini(app);
+  if (!(await saved)) console.log('andon: could not save mini mode');
+}
+
+/** The Mini Mode item: enter mini mode, or leave it and show the full app. */
+async function toggleMini(app: MacApp): Promise<void> {
+  await statusBarRead;
+  if (miniMode) return showMain(app);
+  return enterMiniMode(app);
+}
+
+/** Opens or closes the mini window to match the mode (open only once the service answers), after any open or close still running. */
+function syncMini(app: MacApp): Promise<void> {
+  miniQueue = miniQueue.then(() => applyMini(app)).catch((err: unknown) => console.log(`andon: the mini window failed (${String(err)})`));
+  return miniQueue;
+}
+
+async function miniOpen(app: MacApp): Promise<boolean> {
+  try {
+    return (await app.windows()).includes(MINI_WINDOW_ID);
   } catch (err) {
     console.log(`andon: could not list the windows (${String(err)})`);
     return false;
   }
 }
 
-async function applyWidget(app: MacApp): Promise<void> {
-  const want = deskWidget && serviceUp && !quitting;
-  if (want === widgetShown) return;
-  if (want) await openWidget(app);
-  else await closeWidget(app);
+async function applyMini(app: MacApp): Promise<void> {
+  const want = miniMode && serviceUp && !quitting;
+  if (want === miniShown) return;
+  if (want) await openMini(app);
+  else await closeMini(app);
 }
 
-/** The displays, or none when Tiny can't say (the widget then opens where Tiny puts it). */
+/** The displays, or none when Tiny can't say (the mini view then opens where Tiny puts it). */
 async function readScreens(app: MacApp): Promise<Array<WidgetScreen & { id: number }>> {
   try {
     return await app.screens();
@@ -406,42 +439,58 @@ async function readPlaces(app: MacApp): Promise<WidgetPlaces> {
   try {
     places = storedPlaces(await app.store.get(WIDGET_PLACES_KEY));
   } catch (err) {
-    console.log(`andon: could not read where the desk widget was (${String(err)})`);
+    console.log(`andon: could not read where the mini view was (${String(err)})`);
     places = { ...NO_PLACES };
   }
   return places;
 }
 
-/** Opens the widget window where it was left on its display (or, the first time, in the main
- *  display's top-right corner), then sets it to the desktop level, on every Space, not click-through. */
-async function openWidget(app: MacApp): Promise<void> {
-  widgetShown = true;
-  if (await widgetOpen(app)) return; // already up (an earlier lifecycle's): leave it where it is
-  const [screens, saved] = await Promise.all([readScreens(app), readPlaces(app)]);
-  const size = parseSize(WIDGET_SIZE);
-  const at = size === null ? null : widgetPlacement(screens, saved, size);
-  app.win.open(WIDGET_WINDOW_ID, widgetWindow(servicePort, at));
-  const win = app.window(WIDGET_WINDOW_ID);
-  win.setLevel(WIDGET_BEHAVIOR.level);
-  win.setAllSpaces(WIDGET_BEHAVIOR.allSpaces);
-  win.setClickThrough(WIDGET_BEHAVIOR.clickThrough);
-}
-
-/** Remembers where the widget sits now, then closes it. */
-async function closeWidget(app: MacApp): Promise<void> {
-  widgetShown = false;
-  await rememberWidget(app);
-  app.window(WIDGET_WINDOW_ID).close();
-}
-
-/** Writes where the widget window sits now, on its display (by uid), to the store. No state, or a
- *  display that isn't listed: nothing is written. */
-async function rememberWidget(app: MacApp): Promise<void> {
+/** The uid of the display the main window is on (by its state's `screenId`), or null when it can't be said. */
+async function mainDisplay(app: MacApp, screens: ReadonlyArray<WidgetScreen & { id: number }>): Promise<string | null> {
   let state: MacWinState | null;
   try {
-    state = await app.window(WIDGET_WINDOW_ID).getState();
+    state = await app.window('main').getState();
   } catch (err) {
-    console.log(`andon: desk widget state unavailable (${String(err)})`);
+    console.log(`andon: main window state unavailable (${String(err)}); placing the mini view on the main display`);
+    return null;
+  }
+  if (state === null) return null;
+  const { screenId } = state;
+  return screens.find((x) => x.id === screenId)?.uid ?? null;
+}
+
+/** Opens the mini window where it was left on its display (or, the first time, in the top-right
+ *  corner of the main window's display), then sets it to the floating level, on every Space, not
+ *  click-through. */
+async function openMini(app: MacApp): Promise<void> {
+  miniShown = true;
+  if (await miniOpen(app)) return; // already up (an earlier lifecycle's): leave it where it is
+  const [screens, saved] = await Promise.all([readScreens(app), readPlaces(app)]);
+  const home = await mainDisplay(app, screens);
+  const size = parseSize(WIDGET_SIZE);
+  const at = size === null ? null : widgetPlacement(screens, saved, size, home);
+  app.win.open(MINI_WINDOW_ID, miniWindow(servicePort, at));
+  const win = app.window(MINI_WINDOW_ID);
+  win.setLevel(MINI_BEHAVIOR.level);
+  win.setAllSpaces(MINI_BEHAVIOR.allSpaces);
+  win.setClickThrough(MINI_BEHAVIOR.clickThrough);
+}
+
+/** Remembers where the mini window sits now, then closes it. */
+async function closeMini(app: MacApp): Promise<void> {
+  miniShown = false;
+  await rememberMini(app);
+  app.window(MINI_WINDOW_ID).close();
+}
+
+/** Writes where the mini window sits now, on its display (by uid), to the store. No state, or a
+ *  display that isn't listed: nothing is written. */
+async function rememberMini(app: MacApp): Promise<void> {
+  let state: MacWinState | null;
+  try {
+    state = await app.window(MINI_WINDOW_ID).getState();
+  } catch (err) {
+    console.log(`andon: mini window state unavailable (${String(err)})`);
     return;
   }
   if (state === null) return;
@@ -453,14 +502,24 @@ async function rememberWidget(app: MacApp): Promise<void> {
   const was = Object.hasOwn(saved.spots, screen.uid) ? saved.spots[screen.uid] : undefined;
   if (next === saved || (saved.last === screen.uid && was !== undefined && was.x === next.spots[screen.uid]?.x && was.y === next.spots[screen.uid]?.y)) return; // nothing moved
   places = next;
-  if (!(await app.store.set(WIDGET_PLACES_KEY, next))) console.log('andon: could not save where the desk widget is');
+  if (!(await app.store.set(WIDGET_PLACES_KEY, next))) console.log('andon: could not save where the mini view is');
 }
 
-/** A pill's click on the desk widget: answered only for the widget window and only for exactly a
- *  well-formed project id and job id. Shows the main window in front, on this Space (as the tray click
- *  does), then asks its page to select the job. False, with nothing done, for anything else. */
+/** The main window's shrink button: answered only for the main window, with no params; enters mini
+ *  mode (which does nothing until the service answers). False, with nothing done, for anything else. */
+export async function enterMini(params: unknown, app: MacApp, meta: unknown): Promise<boolean> {
+  if (!fromMainWindow(meta)) return false;
+  if (!noParams(params)) return false;
+  await enterMiniMode(app);
+  return true;
+}
+
+/** A pill's click on the mini view: answered only for the mini window and only for exactly a
+ *  well-formed project id and job id. Leaves mini mode and shows the main window in front, on this
+ *  Space (as the tray click does), then asks its page to select the job. False, with nothing done,
+ *  for anything else. */
 export async function openJob(params: unknown, app: MacApp, meta: unknown): Promise<boolean> {
-  if (!fromWidgetWindow(meta)) return false;
+  if (!fromMiniWindow(meta)) return false;
   const req = openJobRequest(params);
   if (req === null) return false;
   await showMain(app);
@@ -468,24 +527,25 @@ export async function openJob(params: unknown, app: MacApp, meta: unknown): Prom
   return true;
 }
 
-/** A click elsewhere on the desk widget: answered only for the widget window, with no params; brings
- *  Andon's main window forward, on this Space. False, with nothing done, for anything else. */
+/** A double-click on the mini view's glass, or its expand button: answered only for the mini window,
+ *  with no params; leaves mini mode and shows the main window, on this Space. False, with nothing
+ *  done, for anything else. */
 export async function showAndon(params: unknown, app: MacApp, meta: unknown): Promise<boolean> {
-  if (!fromWidgetWindow(meta)) return false;
+  if (!fromMiniWindow(meta)) return false;
   if (!noParams(params)) return false;
   await showMain(app);
   return true;
 }
 
-/** The widget page reports its glass's height: answered only for the widget window and only for a
- *  whole height within the widget's bounds. Sizes the window to it (top-left anchored), then
- *  remembers where the window sits (the page reports after a drag, too). False for anything else. */
+/** The mini page reports its glass's height: answered only for the mini window and only for a whole
+ *  height within the mini view's bounds. Sizes the window to it (top-left anchored), then remembers
+ *  where the window sits (the page reports after a drag, too). False for anything else. */
 export async function fitWidget(params: unknown, app: MacApp, meta: unknown): Promise<boolean> {
-  if (!fromWidgetWindow(meta)) return false;
+  if (!fromMiniWindow(meta)) return false;
   const req = fitRequest(params);
   if (req === null) return false;
-  app.window(WIDGET_WINDOW_ID).setSize(WIDGET_WIDTH, req.height);
-  await rememberWidget(app);
+  app.window(MINI_WINDOW_ID).setSize(WIDGET_WIDTH, req.height);
+  await rememberMini(app);
   return true;
 }
 
@@ -520,11 +580,12 @@ export function init(app: MacApp): void {
   serviceHttp = http;
   const repo = __ANDON_REPO__;
   view = { ...DEFAULT_VIEW }; // the page reports its own once it loads
-  serviceUp = false; // the desk widget opens once the service answers
-  widgetShown = false;
+  serviceUp = false; // the mini window opens once the service answers
+  miniShown = false;
+  miniMode = false; // until the stored mode is read
   places = null;
   lastTray = null;
-  statusBarRead = readStatusBar(app);
+  statusBarRead = readStatusBar(app, mine);
   void refreshApps(app); // warm the menu's app check, so the first right-click has it
   resetIcons();
   void lookupIcons(app, OPEN_IN_APPS); // the Open in icons, in the background: the menu never waits on them
@@ -556,7 +617,7 @@ export function init(app: MacApp): void {
     // on another port: load the board now, keeping `?shell=mac` so the page keeps its Mac frame.
     if (windowLoad({ kind: 'done', found, port }, true) === 'board') app.window('main').eval(reloadScript(port));
     serviceUp = true;
-    void syncWidget(app); // the desk widget, when it was left on
+    void syncMini(app); // the mini view, when Andon was left in mini mode
     andon = startApp({
       http,
       tray: (spec, running) => setTray(app, repo, spec, running),
@@ -572,9 +633,11 @@ export function init(app: MacApp): void {
  *  the show to land on the Space the user is on, not on the window's old one. */
 const SPACE_SETTLE_MS = 150;
 
-/** A left click on the icon: show the main window in front, on this Space. It never hides it:
- *  Tiny's `focused` isn't reliable at click time (rework 2); the close button hides the window. */
+/** A left click on the icon: leave mini mode (closing the mini window first), then show the main
+ *  window in front, on this Space. It never hides it: Tiny's `focused` isn't reliable at click time
+ *  (rework 2); the close button hides the window. */
 const showMain = oneAtATime(async (app: MacApp): Promise<void> => {
+  await leaveMiniMode(app);
   const main = app.window('main');
   let state: MacWinState | null;
   try {
@@ -604,8 +667,11 @@ const showMain = oneAtATime(async (app: MacApp): Promise<void> => {
 /** A menu item's id, or null for a left click on the icon (the tray spec sets `primaryAction`). */
 export async function onTray(id: string | null, app: MacApp): Promise<void> {
   if (id === null) return showMain(app);
-  if (id === SHOW_ID) app.window('main').show();
-  if (id === DESK_WIDGET_ID) return toggleDeskWidget(app);
+  if (id === SHOW_ID) {
+    await leaveMiniMode(app);
+    app.window('main').show();
+  }
+  if (id === MINI_MODE_ID) return toggleMini(app);
   if (id === QUIT_ID) {
     stopAll();
     app.quit();
@@ -616,6 +682,7 @@ export async function onTray(id: string | null, app: MacApp): Promise<void> {
  *  hidden, so its child, the Settings window, is visible too. No state: show it as is. A step that
  *  throws is logged, and Settings… still goes on. */
 async function bringBackMain(app: MacApp): Promise<void> {
+  await leaveMiniMode(app); // the full app and the mini view are never both shown
   const main = app.window('main');
   let state: MacWinState | null;
   try {
@@ -753,8 +820,8 @@ export async function onMenu(id: string, app: MacApp): Promise<void> {
       return toggleStatusBar(app);
     case 'toggle-merged':
       return toggleMerged(app);
-    case 'toggle-desk-widget':
-      return toggleDeskWidget(app);
+    case 'toggle-mini':
+      return toggleMini(app);
     case 'page':
       // Ask the board's page to act (it owns Needs Me, the Settled sheet, the sidebar, and the
       // inspector); it reports its new state back. A sheet shows the board first, as What's New does.
@@ -1104,7 +1171,7 @@ async function readHandoffMode(app: MacApp): Promise<HandoffMode> {
 async function snapshot(app: MacApp): Promise<Settings> {
   await statusBarRead;
   const [t3Handoff, t3] = await Promise.all([readHandoffMode(app), findT3()]);
-  return settingsSnapshot({ statusBarHidden, t3Handoff, mergedHidden, deskWidget }, t3 !== null);
+  return settingsSnapshot({ statusBarHidden, t3Handoff, mergedHidden }, t3 !== null);
 }
 
 /** The settings, from the stored choices (once init has read them); null for any other window. */
@@ -1128,9 +1195,6 @@ export async function setSetting(params: unknown, app: MacApp, meta: unknown): P
       break;
     case 'mergedHidden':
       await setMerged(app, change.value);
-      break;
-    case 'deskWidget':
-      await setDeskWidget(app, change.value);
       break;
   }
   return snapshot(app);
@@ -1316,7 +1380,8 @@ const isListedProject = (projects: readonly MenuProject[], pid: string): boolean
  * A job missing from the board restores WebKit's menu. A malformed request, an unknown project, or a
  * bad job id restores WebKit's menu too. A newer ask (of either menu) wins over a slower fetch.
  */
-export async function showJobMenu(params: unknown, app: MacApp, host: JobMenuHost = hostJobMenu): Promise<void> {
+export async function showJobMenu(params: unknown, app: MacApp, meta: unknown, host: JobMenuHost = hostJobMenu): Promise<void> {
+  if (!fromMainWindow(meta) && !fromMiniWindow(meta)) return;
   const seq = ++menuSeq;
   armedProject = null;
   armedEpic = null;
@@ -1406,7 +1471,8 @@ export async function runJobItem(id: unknown, app: MacApp, host: JobMenuHost = h
 
 // ---- an epic's right-click menu (076) ----
 // The job menu's twin, on an epic's name in its sub-lane: the page names the epic by its project id
-// and slug (`epicMenu({ project, epic })`), and nothing else, and only the main window is answered.
+// and slug (`epicMenu({ project, epic })`), and nothing else, and only the main window and the mini
+// window are answered.
 // The epic and its `session` come from the project's board (its `epics`, each the epic's
 // `epic.json`), fetched from the service as the job menu does, and the link is built only from that
 // `session`, by the job menu's own check and `threadLink`. A click fetches the board again and
@@ -1417,11 +1483,11 @@ export async function runJobItem(id: unknown, app: MacApp, host: JobMenuHost = h
  * menu (Open in T3 Code grayed out until the board and the `t3` lookup say it can open), then, once
  * the board is fetched, Open in T3 Code enabled only when `t3` is found and the epic's `session`
  * passes the check. An epic missing from the board, a malformed request, or an unknown project
- * restores WebKit's menu; a failed fetch keeps the menu grayed. Any other window (or no meta) is not
- * answered at all. A newer ask (of any menu) wins over a slower fetch.
+ * restores WebKit's menu; a failed fetch keeps the menu grayed. Any window but the main window and
+ * the mini window (or no meta) is not answered at all. A newer ask (of any menu) wins over a slower fetch.
  */
 export async function showEpicMenu(params: unknown, app: MacApp, meta: unknown, host: JobMenuHost = hostJobMenu): Promise<void> {
-  if (!fromMainWindow(meta)) return;
+  if (!fromMainWindow(meta) && !fromMiniWindow(meta)) return;
   const seq = ++menuSeq;
   armedProject = null;
   armedJob = null;
@@ -1526,13 +1592,13 @@ export async function closeAbout(params: unknown, app: MacApp, meta: unknown): P
   return true;
 }
 
-/** The pages' api: `projectMenu`, `getSettings`, `setSetting`, `handOff`, `jobMenu`, `setViewState`, `getAbout`, `startWork`, `closeAbout`, `epicMenu`, and the desk widget's `openJob`, `showAndon`, and `fitWidget` (tinyjs.json's gate enables each by name). */
+/** The pages' api: `projectMenu`, `getSettings`, `setSetting`, `handOff`, `jobMenu`, `setViewState`, `getAbout`, `startWork`, `closeAbout`, `epicMenu`, the mini view's `openJob`, `showAndon`, and `fitWidget`, and the main window's `enterMini` (tinyjs.json's gate enables each by name). */
 export const api = {
   projectMenu: (params: unknown, app: MacApp): Promise<void> => showProjectMenu(params, app, listedProjects()),
   getSettings: (_params: unknown, app: MacApp, meta: unknown): Promise<Settings | null> => getSettings(app, meta),
   setSetting: (params: unknown, app: MacApp, meta: unknown): Promise<Settings | null> => setSetting(params, app, meta),
   handOff: (params: unknown, app: MacApp, meta: unknown): Promise<HandoffOutcome | null> => handOff(params, app, meta),
-  jobMenu: (params: unknown, app: MacApp): Promise<void> => showJobMenu(params, app),
+  jobMenu: (params: unknown, app: MacApp, meta: unknown): Promise<void> => showJobMenu(params, app, meta),
   setViewState: (params: unknown, app: MacApp, meta: unknown): Promise<ViewState | null> => setViewState(params, app, meta),
   getAbout: (_params: unknown, _app: MacApp, meta: unknown): Promise<About | null> => getAbout(meta),
   startWork: (params: unknown, app: MacApp, meta: unknown): Promise<HandoffOutcome | null> => startWork(params, app, meta),
@@ -1541,6 +1607,7 @@ export const api = {
   openJob: (params: unknown, app: MacApp, meta: unknown): Promise<boolean> => openJob(params, app, meta),
   showAndon: (params: unknown, app: MacApp, meta: unknown): Promise<boolean> => showAndon(params, app, meta),
   fitWidget: (params: unknown, app: MacApp, meta: unknown): Promise<boolean> => fitWidget(params, app, meta),
+  enterMini: (params: unknown, app: MacApp, meta: unknown): Promise<boolean> => enterMini(params, app, meta),
 };
 
 /** A click in the right-click menu: an `epic-menu:` id goes to the epic menu, a `job-menu:` id to the

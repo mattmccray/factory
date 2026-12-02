@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { BACKEND_OUT, appVersion, bundleBackend } from '../build';
 import { CLOSE_ABOUT_METHOD, GET_ABOUT_METHOD } from './about';
-import { BACKLOG_EVENT, DESK_WIDGET_EVENT, INSPECTOR_EVENT, MERGED_EVENT, NEEDS_ME_EVENT, OPEN_JOB_EVENT, SETTLED_EVENT, SIDEBAR_EVENT, START_WORK_EVENT, STATUS_BAR_EVENT, WHATS_NEW_EVENT, WIDGET_QUERY, widgetUrl } from './appmenu';
+import { BACKLOG_EVENT, INSPECTOR_EVENT, MERGED_EVENT, MINI_QUERY, NEEDS_ME_EVENT, OPEN_JOB_EVENT, SETTLED_EVENT, SIDEBAR_EVENT, START_WORK_EVENT, STATUS_BAR_EVENT, WHATS_NEW_EVENT, miniUrl } from './appmenu';
 import { DEFAULT_PORT, pageUrl } from './autostart';
 import { PROJECT_MENU_METHOD } from './projectmenu';
 import { GET_SETTINGS_METHOD, SET_SETTING_METHOD, VIEW_STATE_METHOD } from './settings';
@@ -19,7 +19,7 @@ import { HAND_OFF_METHOD } from './handoff';
 import { EPIC_MENU_METHOD } from './epicmenu';
 import { JOB_MENU_METHOD } from './jobmenu';
 import { START_WORK_METHOD } from './startwork';
-import { FIT_WIDGET_METHOD, OPEN_JOB_METHOD, SHOW_ANDON_METHOD } from './widget';
+import { ENTER_MINI_METHOD, FIT_WIDGET_METHOD, OPEN_JOB_METHOD, SHOW_ANDON_METHOD } from './widget';
 import { isRecord } from './state';
 
 const appDir = join(import.meta.dir, '..');
@@ -330,7 +330,6 @@ describe('AC6: tinyjs.json', () => {
           'event.sidebar',
           'event.inspector',
           'event.startwork',
-          'event.deskwidget',
           'event.openjob',
           'projectMenu',
           'getSettings',
@@ -345,6 +344,7 @@ describe('AC6: tinyjs.json', () => {
           'openJob',
           'showAndon',
           'fitWidget',
+          'enterMini',
         ],
       },
       about: 'menu',
@@ -438,12 +438,19 @@ describe('AC6: tinyjs.json', () => {
     // each answered only for the widget window: `openJob` (a project id and a job id), `showAndon` (no
     // params), and `fitWidget` (the glass's height). No `win.*` entry is added: the widget's glass
     // drags through the existing `win.startDrag`.
-    expect([DESK_WIDGET_EVENT, OPEN_JOB_EVENT]).toEqual(['deskwidget', 'openjob']);
+    const DESK_WIDGET_EVENT = 'deskwidget';
+    expect(OPEN_JOB_EVENT).toBe('openjob');
     expect([OPEN_JOB_METHOD, SHOW_ANDON_METHOD, FIT_WIDGET_METHOD]).toEqual(['openJob', 'showAndon', 'fitWidget']);
     const atWork = after076.indexOf(`event.${START_WORK_EVENT}`) + 1;
     const after092 = [...after076.slice(0, atWork), `event.${DESK_WIDGET_EVENT}`, `event.${OPEN_JOB_EVENT}`, ...after076.slice(atWork), OPEN_JOB_METHOD, SHOW_ANDON_METHOD, FIT_WIDGET_METHOD];
     expect(after092.filter((e) => !after076.includes(String(e)))).toEqual(['event.deskwidget', 'event.openjob', 'openJob', 'showAndon', 'fitWidget']);
-    expect(cfg.api).toEqual({ disable: ['*'], enable: after092 });
+    // Mini mode (100) retires the desk widget: `deskwidget` goes (no Settings checkbox follows the
+    // menus any more), and one page-callable method is added, `enterMini` (the main window's shrink
+    // button, no params, answered only for the main window). `openJob`, `showAndon`, and `fitWidget`
+    // now answer only the mini window.
+    expect(ENTER_MINI_METHOD).toBe('enterMini');
+    const after100 = [...after092.filter((e) => e !== `event.${DESK_WIDGET_EVENT}`), ENTER_MINI_METHOD];
+    expect(cfg.api).toEqual({ disable: ['*'], enable: after100 });
     const enable = isRecord(cfg.api) && Array.isArray(cfg.api.enable) ? cfg.api.enable : [];
     const events = (list: readonly unknown[]): unknown[] => list.filter((e) => typeof e === 'string' && e.startsWith('event.'));
     const methods = (list: readonly unknown[]): unknown[] => list.filter((e) => typeof e === 'string' && !e.startsWith('event.') && !e.startsWith('win.'));
@@ -459,50 +466,59 @@ describe('AC6: tinyjs.json', () => {
     expect(after075.filter((e) => !after073.includes(String(e)))).toEqual([`event.${START_WORK_EVENT}`]);
     // 076: the 075 list plus exactly one method, epicMenu, and no event
     expect(after076.filter((e) => !after075.includes(String(e)))).toEqual([EPIC_MENU_METHOD]);
-    // 092: the 076 list plus the two events and the three methods above
+    // 092: the 076 list plus the two events and the three methods above; 100: less deskwidget, plus enterMini
     expect(after076.every((e) => enable.includes(e))).toBe(true);
     expect(enable).toHaveLength(after076.length + 5);
+    expect(enable).not.toContain('event.deskwidget');
     expect(enable).not.toContain('win.close');
     expect(enable.filter((e) => typeof e === 'string' && e.startsWith('win.'))).toEqual(['win.startDrag', 'win.zoom']);
-    expect(methods(enable)).toEqual([...methods(after059), 'setViewState', 'getAbout', 'startWork', 'closeAbout', 'epicMenu', 'openJob', 'showAndon', 'fitWidget']);
-    expect(events(enable)).toEqual(['event.statusbar', 'event.whatsnew', ...viewEvents, 'event.startwork', 'event.deskwidget', 'event.openjob']);
+    expect(methods(enable)).toEqual([...methods(after059), 'setViewState', 'getAbout', 'startWork', 'closeAbout', 'epicMenu', 'openJob', 'showAndon', 'fitWidget', 'enterMini']);
+    expect(events(enable)).toEqual(['event.statusbar', 'event.whatsnew', ...viewEvents, 'event.startwork', 'event.openjob']);
     expect(cfg.inject).toBeUndefined();
   });
 
-  test('the backend exports exactly those thirteen api methods: three more than after 076, the desk widget\'s', () => {
+  test('the backend exports exactly those fourteen api methods: three more than after 076 (the mini view\'s), and enterMini (100)', () => {
     const adapter = readFileSync(join(import.meta.dir, ADAPTER), 'utf8');
     const block = /^export const api = \{\n([\s\S]*?)^\};$/m.exec(adapter)?.[1] ?? '';
     const before = [PROJECT_MENU_METHOD, GET_SETTINGS_METHOD, SET_SETTING_METHOD, HAND_OFF_METHOD, JOB_MENU_METHOD, VIEW_STATE_METHOD, GET_ABOUT_METHOD, START_WORK_METHOD, CLOSE_ABOUT_METHOD, EPIC_MENU_METHOD];
-    expect([...block.matchAll(/^  (\w+):/gm)].map((m) => m[1])).toEqual([...before, OPEN_JOB_METHOD, SHOW_ANDON_METHOD, FIT_WIDGET_METHOD]);
-    expect([...block.matchAll(/^  (\w+):/gm)].map((m) => m[1])).toEqual(['projectMenu', 'getSettings', 'setSetting', 'handOff', 'jobMenu', 'setViewState', 'getAbout', 'startWork', 'closeAbout', 'epicMenu', 'openJob', 'showAndon', 'fitWidget']);
+    expect([...block.matchAll(/^  (\w+):/gm)].map((m) => m[1])).toEqual([...before, OPEN_JOB_METHOD, SHOW_ANDON_METHOD, FIT_WIDGET_METHOD, ENTER_MINI_METHOD]);
+    expect([...block.matchAll(/^  (\w+):/gm)].map((m) => m[1])).toEqual(['projectMenu', 'getSettings', 'setSetting', 'handOff', 'jobMenu', 'setViewState', 'getAbout', 'startWork', 'closeAbout', 'epicMenu', 'openJob', 'showAndon', 'fitWidget', 'enterMini']);
   });
 
-  test('092 AC7: each desk widget method checks the widget window first, and the widget page calls them by the same names', () => {
+  test('100 AC2: each mini view method checks the mini window first, enterMini the main window, and the pages call them by the same names', () => {
     const adapter = readFileSync(join(import.meta.dir, ADAPTER), 'utf8');
+    const first = (fn: string): string | undefined => new RegExp(`export async function ${fn}\\([^)]*\\)[^{]*\\{\\n([^\\n]*)`).exec(adapter)?.[1]?.trim();
     for (const fn of ['openJob', 'showAndon', 'fitWidget']) {
-      const body = new RegExp(`export async function ${fn}\\([^)]*\\)[^{]*\\{\\n([^\\n]*)`).exec(adapter)?.[1]?.trim();
-      expect({ fn, first: body }).toEqual({ fn, first: 'if (!fromWidgetWindow(meta)) return false;' });
+      expect({ fn, first: first(fn) }).toEqual({ fn, first: 'if (!fromMiniWindow(meta)) return false;' });
       expect(adapter).toContain(`  ${fn}: (params: unknown, app: MacApp, meta: unknown): Promise<boolean> => ${fn}(params, app, meta),`);
     }
+    expect(first('enterMini')).toBe('if (!fromMainWindow(meta)) return false;');
+    expect(adapter).toContain('  enterMini: (params: unknown, app: MacApp, meta: unknown): Promise<boolean> => enterMini(params, app, meta),');
+    expect(readFileSync(join(repoDir, 'apps', 'andon-ui', 'src', 'sidebar.ts'), 'utf8')).toContain(`export const ENTER_MINI_METHOD = '${ENTER_MINI_METHOD}';`);
     const ui = readFileSync(join(repoDir, 'apps', 'andon-ui', 'src', 'widget.ts'), 'utf8');
     expect(ui).toContain(`export const OPEN_JOB_METHOD = '${OPEN_JOB_METHOD}';`);
     expect(ui).toContain(`export const SHOW_ANDON_METHOD = '${SHOW_ANDON_METHOD}';`);
     expect(ui).toContain(`export const FIT_WIDGET_METHOD = '${FIT_WIDGET_METHOD}';`);
   });
 
-  test('092 AC8: the widget window loads the UI\'s widget view from the service, the page the UI mounts for it', () => {
-    expect(widgetUrl(DEFAULT_PORT)).toBe(`http://127.0.0.1:${DEFAULT_PORT}/?shell=mac&view=widget`);
-    expect(WIDGET_QUERY).toBe('?shell=mac&view=widget');
+  test('100 AC4: the mini window loads the UI\'s mini view from the service, the page the UI mounts for it', () => {
+    expect(miniUrl(DEFAULT_PORT)).toBe(`http://127.0.0.1:${DEFAULT_PORT}/?shell=mac&view=mini`);
+    expect(MINI_QUERY).toBe('?shell=mac&view=mini');
     const ui = readFileSync(join(repoDir, 'apps', 'andon-ui', 'src', 'sidebar.ts'), 'utf8');
-    expect(ui.includes("view === 'widget'")).toBe(true);
+    expect(ui.includes("view === 'mini'")).toBe(true);
+    expect(ui.includes("'widget'")).toBe(false);
     const main = readFileSync(join(repoDir, 'apps', 'andon-ui', 'main.ts'), 'utf8');
-    expect(main.includes('DeskWidget')).toBe(true);
+    expect(main.includes('MiniView')).toBe(true);
+    expect(main.includes('DeskWidget')).toBe(false);
   });
 
   test('076 AC3: epicMenu checks the main window first, and the page asks by the same method name', () => {
     const adapter = readFileSync(join(import.meta.dir, ADAPTER), 'utf8');
     const body = /export async function showEpicMenu\([^)]*\)[^{]*\{\n([^\n]*)/.exec(adapter)?.[1]?.trim();
-    expect(body).toBe('if (!fromMainWindow(meta)) return;');
+    expect(body).toBe('if (!fromMainWindow(meta) && !fromMiniWindow(meta)) return;'); // 100 AC3: the mini window too
+    const job = /export async function showJobMenu\([^)]*\)[^{]*\{\n([^\n]*)/.exec(adapter)?.[1]?.trim();
+    expect(job).toBe('if (!fromMainWindow(meta) && !fromMiniWindow(meta)) return;');
+    expect(adapter).toContain('  jobMenu: (params: unknown, app: MacApp, meta: unknown): Promise<void> => showJobMenu(params, app, meta),');
     expect(adapter).toContain('  epicMenu: (params: unknown, app: MacApp, meta: unknown): Promise<void> => showEpicMenu(params, app, meta),');
     const ui = readFileSync(join(repoDir, 'apps', 'andon-ui', 'src', 'epicmenu.ts'), 'utf8');
     expect(ui).toContain(`export const EPIC_MENU_METHOD = '${EPIC_MENU_METHOD}';`);
@@ -545,9 +561,9 @@ describe('AC6: tinyjs.json', () => {
     expect(ui).toContain(`export const VIEW_STATE_METHOD = '${VIEW_STATE_METHOD}';`);
   });
 
-  test('the job menu takes only the params and the app, and the page asks by the same method name', () => {
+  test('the job menu takes the params, the app, and the meta (100: it answers only the main and mini windows), and the page asks by the same method name', () => {
     const adapter = readFileSync(join(import.meta.dir, ADAPTER), 'utf8');
-    expect(adapter).toContain('  jobMenu: (params: unknown, app: MacApp): Promise<void> => showJobMenu(params, app),');
+    expect(adapter).toContain('  jobMenu: (params: unknown, app: MacApp, meta: unknown): Promise<void> => showJobMenu(params, app, meta),');
     const ui = readFileSync(join(repoDir, 'apps', 'andon-ui', 'src', 'jobmenu.ts'), 'utf8');
     expect(ui).toContain(`export const JOB_MENU_METHOD = '${JOB_MENU_METHOD}';`);
   });
@@ -619,10 +635,17 @@ test('the bundle is one self-contained ESM file with the repo fixed in, and no s
   expect(js).toMatch(/export\s*\{[^}]*\bapi\b/);
 });
 
-test("092 AC8: decision 10 carries the approved line naming the desk widget", () => {
+test("100 AC8: decision 10 carries the approved mini mode amendment in place of the desk widget's", () => {
   const decisions = readFileSync(join(repoDir, 'docs', 'decisions.md'), 'utf8');
   const ten = decisions.slice(decisions.indexOf('10. **Andon architecture:**'), decisions.indexOf('\n11. '));
   expect(ten.length).toBeGreaterThan(0);
-  expect(ten).toContain("brief `factory/briefs/andon-desk-widget.md`");
-  expect(ten.replace(/\s+/g, ' ')).toContain('desk widget is part of the Mac app: an optional, remembered, desktop-level window showing the board in compact form, its view a page of the Andon UI.');
+  expect(ten).toContain("brief `factory/briefs/andon-mini-mode.md`");
+  const flat = ten.replace(/\s+/g, ' ');
+  expect(flat).toContain('the desk widget is retired, and the Mac app\'s main window has a mini mode, a compact form of the board that floats above other windows on every Space, entered and left from the Window menu (⌘⇧M), the tray menu, and the window itself, and remembered across launches.');
+  expect(flat).toContain('Its view is a page of the Andon UI fed by the same `/events?settled=summary` stream as the board, so the Mac app stays thin and runs no contract code.');
+  expect(flat).not.toContain('desktop-level window');
+});
+
+test('100 AC7: no window is ever set to the desktop level', () => {
+  for (const f of ['backend.ts', 'appmenu.ts']) expect({ f, desktop: readFileSync(join(import.meta.dir, f), 'utf8').includes("'desktop'") }).toEqual({ f, desktop: false });
 });
