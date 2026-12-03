@@ -11,7 +11,7 @@ import {
   SHOW_ANDON_METHOD,
   fitRequest,
   fromRibbonWindow,
-  hidesRibbon,
+  emptiesRibbon,
   isProjectId,
   isRibbonItemId,
   openJobPayload,
@@ -95,8 +95,8 @@ describe('AC2: the fit request', () => {
     expect(fitRequest({ width: 420, height: 34 })).toEqual({ width: 420, height: 34 });
     expect(fitRequest({ height: 1, width: 1 })).toEqual({ width: 1, height: 1 });
     expect(fitRequest({ width: 0, height: 0 })).toEqual({ width: 0, height: 0 });
-    expect(hidesRibbon({ width: 0, height: 0 })).toBe(true);
-    expect(hidesRibbon({ width: 420, height: 34 })).toBe(false);
+    expect(emptiesRibbon({ width: 0, height: 0 })).toBe(true);
+    expect(emptiesRibbon({ width: 420, height: 34 })).toBe(false);
     const bad: unknown[] = [
       null,
       undefined,

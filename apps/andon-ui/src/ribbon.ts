@@ -5,16 +5,18 @@
 // logic lives here, pure and DOM-free; Ribbon.svelte only lays it out:
 // - the view model (decisions 2 and 3): needs-you chips first, oldest first; then one chip per
 //   project with live work, in the listed projects' order, holding its jobs' A2 pills and each
-//   epic's members in a bracket with its "<merged>/<members>" progress; then the offline chip
-//   ("Andon offline", alone, when the stream drops; "<machine> down" for each peer that is down).
-//   No counts, and the only timer is a needs-you chip's wait.
+//   epic's members in a bracket with its "<merged>/<members>" progress; or, when the stream drops,
+//   the offline chip ("Andon offline", alone). A peer that is down adds no chip (brief
+//   ribbon-quiet-peers): the main window's machine list shows it. No counts, and the only timer is
+//   a needs-you chip's wait.
 // - the overflow plan (decision 7), against the width the Mac app allows, with the chips' widths
 //   injected as a measure function: (1) needs-you chips drop their reason, (2) project names
 //   shorten, (3) projects move into a trailing "+N projects" chip, fewest live jobs first, (4) only
 //   then needs-you chips merge into one "N need you" chip, and projects come back while they fit.
 //   Never a second row, never scrolling.
 // - the sizing plan (decision 5): the page asks for the larger size before anything grows, and for
-//   the smaller one only after the shrink has finished; `{ width: 0, height: 0 }` hides the window.
+//   the smaller one only after the shrink has finished; `{ width: 0, height: 0 }` empties the window
+//   (the Mac app shrinks it to 1×1 and lets clicks through).
 // - the batcher: live changes within BATCH_MS make one layout change.
 // - the settings the Mac app passes (decision 8): the page URL's query, then pushed `ribbon` events.
 // - the caller: the page's fixed Mac app methods, never a thread id, link, or path.
@@ -125,7 +127,7 @@ export interface ProjectChip {
   live: number; // its live (not just merged) jobs in the chip
 }
 
-/** The offline chip: "Andon offline", or "<machine> down". */
+/** The offline chip: "Andon offline", when the stream drops. A down peer has none. */
 export interface OffChip {
   kind: 'off';
   key: string;
@@ -190,8 +192,8 @@ function needOf(s: UiState, b: BoardJob, now: number): NeedChip {
 
 /**
  * The Ribbon's chips for a board state: needs-you chips, oldest first; one chip per project with
- * live work (or a job fading after its merge) in the listed projects' order; then the offline
- * chips. With the stream down (`online` false), only "Andon offline".
+ * live work (or a job fading after its merge) in the listed projects' order. With the stream down
+ * (`online` false), only "Andon offline". A peer in state `down` adds no chip.
  */
 export function ribbonModel(s: UiState, watch: MergeWatch, opts: { online: boolean; now: number }): RibbonModel {
   if (!opts.online) return { needs: [], projects: [], off: [{ kind: 'off', key: 'offline', text: 'Andon offline' }] };
@@ -233,8 +235,7 @@ export function ribbonModel(s: UiState, watch: MergeWatch, opts: { online: boole
       live: shown.filter((x) => x.live).length,
     });
   }
-  const off = s.machines.list.slice(1).filter((m) => m.state === 'down').map((m): OffChip => ({ kind: 'off', key: `down:${m.name}`, text: `${m.name} down` }));
-  return { needs, projects, off };
+  return { needs, projects, off: [] };
 }
 
 /** Every pill in a project chip, its epics' members included, in the chip's order. */

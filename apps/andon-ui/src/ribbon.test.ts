@@ -28,6 +28,7 @@ import {
   firstWords,
   formKey,
   forms,
+  isEmptyModel,
   layout,
   overflowPlan,
   overlayPlace,
@@ -128,9 +129,24 @@ describe('AC1: the view model', () => {
     expect(bracket.epic.pills[0]?.tip).toBe('factory · 112-a · epic Andon Ribbon\n112-a\napprove · round 1');
   });
 
-  test('then a "<machine> down" chip for each peer that is down', () => {
-    expect(m.off).toEqual([{ kind: 'off', key: 'down:mac-mini', text: 'mac-mini down' }]);
-    expect(layout(m, FULL_PLAN).map((i) => i.key)).toEqual([`need:${STUDIO_FACTORY.id}/081-x`, `need:${LOCAL_FACTORY.id}/108-gate`, `proj:${LOCAL_FACTORY.id}`, `proj:${LOCAL_NOTES.id}`, `proj:${STUDIO_FACTORY.id}`, 'off:down:mac-mini']);
+  test('quiet peers AC1: no chip for a down peer (the main window still shows its state)', () => {
+    expect(m.off).toEqual([]);
+    expect(layout(m, FULL_PLAN).map((i) => i.key)).toEqual([`need:${STUDIO_FACTORY.id}/081-x`, `need:${LOCAL_FACTORY.id}/108-gate`, `proj:${LOCAL_FACTORY.id}`, `proj:${LOCAL_NOTES.id}`, `proj:${STUDIO_FACTORY.id}`]);
+  });
+
+  test('quiet peers AC1: down peers with no live work or needs-you make an empty model, and the fit is { width: 0, height: 0 }', () => {
+    const quiet = stream(['machines', machinesBody(machineEntry(HUB), machineEntry('studio', 'down'), machineEntry('mac-mini', 'down'))]);
+    expect(quiet.machines.list.filter((x) => x.state === 'down').map((x) => x.name)).toEqual(['studio', 'mac-mini']);
+    const empty = ribbonModel(quiet, watchStart(), live);
+    expect(empty).toEqual({ needs: [], projects: [], off: [] });
+    expect(isEmptyModel(empty)).toBe(true);
+    const items = layout(empty, FULL_PLAN);
+    expect(items).toEqual([]);
+    expect(windowSize(stripWidth(items, () => 100), null, 1440)).toEqual(NO_SIZE);
+  });
+
+  test('quiet peers AC2: with down peers, a dropped connection still yields only "Andon offline"', () => {
+    expect(ribbonModel(s, watchStart(), { online: false, now: NOW }).off).toEqual([{ kind: 'off', key: 'offline', text: 'Andon offline' }]);
   });
 
   test('a dropped connection yields only "Andon offline"; no board yields no chips', () => {

@@ -97,10 +97,11 @@ import {
 import type { AboutWindowOptions, Point, RibbonWindowOptions, SettingsWindowOptions, ViewState } from './appmenu';
 import { aboutAnswer, fromAboutWindow, noParams } from './about';
 import {
+  RIBBON_EMPTY_SIZE,
   RIBBON_EVENT,
   fitRequest,
   fromRibbonWindow,
-  hidesRibbon,
+  emptiesRibbon,
   isRibbonItemId,
   openJobPayload,
   openJobRequest,
@@ -390,8 +391,9 @@ async function toggleMerged(app: MacApp): Promise<void> {
 // One remembered toggle, on or off (`ribbonOn`), from the Window menu (⇧⌘R), the tray menu, and the
 // Ribbon menu's Turn Off Ribbon, and independent of the main window: turning it on or off never
 // shows, hides, moves, or resizes the main window. On opens the Ribbon window (once the service
-// answers: its page is the service's) on its display, hidden until its page asks for a size
-// (`fitRibbon`); off closes it. The display is the one with the frontmost window when the Ribbon is
+// answers: its page is the service's) on its display, hidden until its page's first fit
+// (`fitRibbon`) shows it, once; after that it is never hidden or shown again, only sized (1×1 and
+// click-through while it has nothing to show); off closes it. The display is the one with the frontmost window when the Ribbon is
 // turned on (`foregroundScreen()`), remembered by uid; while it is disconnected the Ribbon is on the
 // main display, and it goes back when it reconnects (`onSystem('screens')`). Its style, alignment,
 // and edge are remembered settings (settings.ts), set from the Settings window or the Ribbon menu;
@@ -405,8 +407,12 @@ let serviceUp = false;
 let ribbonQueue: Promise<void> = Promise.resolve();
 /** This lifecycle opened the Ribbon window and hasn't closed it. */
 let ribbonShown = false;
-/** The size the Ribbon window is shown at; null while it is hidden (or not open). */
+/** The size the Ribbon window was last fit to (`RIBBON_EMPTY_SIZE` while it has nothing to show);
+ *  null until its first fit after it opens (`openRibbon`), which is the only fit that shows it. */
 let ribbonSize: FitRequest | null = null;
+/** Whether the Ribbon window lets clicks through, as last set; null when not known (a window kept
+ *  from before, or none open), so the next fit sets it. */
+let ribbonClickThrough: boolean | null = null;
 /** The displays, as last read; null until the first read. */
 let screens: MacScreen[] | null = null;
 /** The width the page is told when no display can be read. */
@@ -501,6 +507,7 @@ const allowedWidth = (screen: MacScreen | null): number => (screen === null ? RI
 async function openRibbon(app: MacApp): Promise<void> {
   ribbonShown = true;
   ribbonSize = null;
+  ribbonClickThrough = null;
   if (ribbonUid === null) await takeForeground(app);
   const screen = ribbonScreen(await readScreens(app));
   const width = allowedWidth(screen);
@@ -513,15 +520,18 @@ async function openRibbon(app: MacApp): Promise<void> {
   win.setLevel(RIBBON_BEHAVIOR.level);
   win.setAllSpaces(RIBBON_BEHAVIOR.allSpaces);
   win.setClickThrough(RIBBON_BEHAVIOR.clickThrough);
+  ribbonClickThrough = RIBBON_BEHAVIOR.clickThrough;
 }
 
 function closeRibbon(app: MacApp): void {
   ribbonShown = false;
   ribbonSize = null;
+  ribbonClickThrough = null;
   app.window(RIBBON_WINDOW_ID).close();
 }
 
-/** Sets the shown Ribbon window's position for its size on its display. Hidden, or no display: nothing. */
+/** Sets the Ribbon window's position for its size (1×1 when empty) on its display. Not open, not fit
+ *  yet, or no display: nothing. */
 function placeRibbon(app: MacApp, screen: MacScreen | null): void {
   if (!ribbonShown || ribbonSize === null || screen === null) return;
   const at = ribbonPlacement(screen, look.ribbonEdge, look.ribbonAlign, ribbonSize);
@@ -568,30 +578,33 @@ async function moveRibbon(app: MacApp, uid: string): Promise<void> {
 
 /**
  * The Ribbon page asks for its window's size: answered only for the Ribbon window (while it is
- * open) and only for a whole width and height (`fitRequest`). `{ width: 0, height: 0 }` hides the
- * window; any other size sets it and places it for that size on its display (`ribbonPlacement`).
- * It is shown (without taking focus) only when it goes from not shown to shown: the first non-zero
- * fit after its window opens (`openRibbon`), after a hide, or after a relaunch (`init`), which is
- * exactly while `ribbonSize` is null. A fit of a Ribbon already shown never calls `show`, which in
- * Tiny JS un-hides Andon and orders the panel front (brief ribbon-no-focus-steal). False, with
- * nothing done, for anything else.
+ * open) and only for a whole width and height (`fitRequest`). `{ width: 0, height: 0 }` empties the
+ * window: click-through on, then 1×1 (`RIBBON_EMPTY_SIZE`), placed as usual; it is never hidden.
+ * Any other size turns click-through off when it was on, then sets the size and places the window
+ * for it on its display (`ribbonPlacement`). It is shown (without taking focus) only on its first
+ * fit after its window opens (`openRibbon`: turned on, on again, or relaunched through `init`),
+ * empty or not, which is exactly while `ribbonSize` is null. No later fit calls `show` or `hide`:
+ * in Tiny JS `show` un-hides Andon and orders the panel front, pulling focus from the app in use
+ * (briefs ribbon-no-focus-steal and ribbon-quiet-peers). False, with nothing done, for anything else.
  */
 export async function fitRibbon(params: unknown, app: MacApp, meta: unknown): Promise<boolean> {
   if (!fromRibbonWindow(meta)) return false;
   const req = fitRequest(params);
   if (req === null || !ribbonShown) return false;
   const win = app.window(RIBBON_WINDOW_ID);
-  if (hidesRibbon(req)) {
-    ribbonSize = null;
-    win.hide({ app: false });
-    return true;
-  }
+  const empty = emptiesRibbon(req);
+  const size = empty ? RIBBON_EMPTY_SIZE : req;
   const screen = ribbonScreen(await knownScreens(app));
-  const wasHidden = ribbonSize === null;
-  ribbonSize = req;
-  win.setSize(req.width, req.height);
+  if (!ribbonShown) return true; // closed while the displays were read
+  const first = ribbonSize === null;
+  if (ribbonClickThrough !== empty) {
+    win.setClickThrough(empty);
+    ribbonClickThrough = empty;
+  }
+  ribbonSize = { width: size.width, height: size.height };
+  win.setSize(size.width, size.height);
   placeRibbon(app, screen);
-  if (wasHidden) win.show({ activate: false });
+  if (first) win.show({ activate: false });
   return true;
 }
 
@@ -751,6 +764,7 @@ export function init(app: MacApp): void {
   serviceUp = false; // the Ribbon window opens once the service answers
   ribbonShown = false;
   ribbonSize = null;
+  ribbonClickThrough = null;
   ribbonOn = false; // until the stored choice is read
   ribbonUid = null;
   look = { ribbonStyle: DEFAULT_RIBBON_STYLE, ribbonAlign: DEFAULT_RIBBON_ALIGN, ribbonEdge: DEFAULT_RIBBON_EDGE };

@@ -70,7 +70,7 @@ export const openProjectPayload = (req: { project: string }): { project: string 
 /** The largest side a Ribbon window may be asked for, in points: far past any display. */
 export const RIBBON_MAX_SIDE = 16384;
 
-/** What the page asks the Ribbon window's size to be; `{ width: 0, height: 0 }` hides it. */
+/** What the page asks the Ribbon window's size to be; `{ width: 0, height: 0 }` empties it (see `RIBBON_EMPTY_SIZE`). */
 export interface FitRequest {
   width: number;
   height: number;
@@ -78,8 +78,8 @@ export interface FitRequest {
 
 const whole = (v: unknown, lo: number): v is number => typeof v === 'number' && Number.isInteger(v) && v >= lo && v <= RIBBON_MAX_SIDE;
 
-/** The page's fit request: exactly a whole-point `width` and `height`, both 0 (hide the window) or
- *  both at least 1 (show it at that size). Null for anything else (a missing, extra, fractional,
+/** The page's fit request: exactly a whole-point `width` and `height`, both 0 (nothing to show) or
+ *  both at least 1 (that size). Null for anything else (a missing, extra, fractional,
  *  negative, or oversized field, or one side 0 without the other). */
 export function fitRequest(params: unknown): FitRequest | null {
   if (!isRecord(params)) return null;
@@ -91,8 +91,12 @@ export function fitRequest(params: unknown): FitRequest | null {
   return { width, height };
 }
 
-/** The fit hides the window. */
-export const hidesRibbon = (f: FitRequest): boolean => f.width === 0 && f.height === 0;
+/** The fit asks for nothing to show: the window is emptied, never hidden (brief ribbon-quiet-peers). */
+export const emptiesRibbon = (f: FitRequest): boolean => f.width === 0 && f.height === 0;
+
+/** The size of an empty Ribbon window: 1×1, click-through, placed as usual. It stays shown, so the
+ *  next content never needs a `show`, which in Tiny JS un-hides Andon and pulls focus. */
+export const RIBBON_EMPTY_SIZE: Readonly<FitRequest> = { width: 1, height: 1 };
 
 // ---- where the window sits (decision 3) ----
 
