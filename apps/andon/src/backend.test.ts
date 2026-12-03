@@ -525,7 +525,7 @@ function menuApp(stored: unknown): { app: MacApp; log: unknown[][]; store: Map<s
     },
     restore: () => log.push([`${id}.restore`]),
     setAllSpaces: (on) => log.push([`${id}.allSpaces`, on]),
-    show: () => log.push([`${id}.show`]),
+    show: (opts) => log.push(opts === undefined ? [`${id}.show`] : [`${id}.show`, opts]),
     eval: () => log.push([`${id}.eval`]),
     minimize: () => log.push([`${id}.minimize`]),
     zoom: () => log.push([`${id}.zoom`]),
@@ -3538,22 +3538,114 @@ test('Ribbon AC2: a valid fitRibbon sizes, places, and shows the window; { width
   expect(w.log).toEqual([
     ['ribbon.setSize', 400, 34],
     ['ribbon.setPosition', at400.x, at400.y],
-    ['ribbon.show'],
+    ['ribbon.show', { activate: false }],
   ]);
   expect(at400).toEqual({ x: (1728 - 400) / 2, y: 25 + 4 });
-  // a resize: the midpoint stays put
+  // a resize: the midpoint stays put, and the shown window is not shown again (brief ribbon-no-focus-steal, Decision 1)
   w.log.length = 0;
   expect(await fitRibbon({ width: 520, height: 34 }, w.app, RIBBON_META)).toBe(true);
   expect(w.log).toEqual([
     ['ribbon.setSize', 520, 34],
     ['ribbon.setPosition', at400.x - 60, at400.y],
-    ['ribbon.show'],
   ]);
   w.log.length = 0;
   expect(await fitRibbon({ width: 0, height: 0 }, w.app, RIBBON_META)).toBe(true);
   expect(w.log).toEqual([['ribbon.hide', { app: false }]]);
   expect(mainMoves(w.log)).toEqual([]);
   await onTray(QUIT_ID, w.app);
+});
+
+const ribbonShows = (log: unknown[][]): unknown[][] => log.filter((e) => e[0] === 'ribbon.show');
+const fit = (app: MacApp, width: number, height = 34): Promise<boolean> => fitRibbon({ width, height }, app, RIBBON_META);
+
+test('No focus steal AC1: a fit of a Ribbon already shown, at another or the same size, only sizes and places it; no show, the main window untouched', async () => {
+  const w = await initRibbon({ ribbonOn: true });
+  expect(await fit(w.app, 400)).toBe(true);
+  for (const size of [{ width: 520, height: 34 }, { width: 520, height: 34 }, { width: 300, height: 60 }, { width: 400, height: 34 }]) {
+    w.log.length = 0;
+    expect(await fitRibbon(size, w.app, RIBBON_META)).toBe(true);
+    const placed = ribbonPlacement(MAIN_SCREEN, 'top', 'center', size);
+    expect({ size, log: w.log }).toEqual({ size, log: [['ribbon.setSize', size.width, size.height], ['ribbon.setPosition', placed.x, placed.y]] });
+  }
+  expect(mainMoves(w.log)).toEqual([]);
+  await onTray(QUIT_ID, w.app);
+});
+
+test('No focus steal AC2: the first non-zero fit after the window opens, at launch or turned on, sizes, places, then shows it without activating', async () => {
+  const at400 = ribbonPlacement(MAIN_SCREEN, 'top', 'center', { width: 400, height: 34 });
+  const launched = await initRibbon({ ribbonOn: true });
+  launched.log.length = 0;
+  expect(await fit(launched.app, 400)).toBe(true);
+  expect(launched.log).toEqual([['ribbon.setSize', 400, 34], ['ribbon.setPosition', at400.x, at400.y], ['ribbon.show', { activate: false }]]);
+  await onTray(QUIT_ID, launched.app);
+  const turned = await initRibbon();
+  await onMenu(RIBBON_ID, turned.app);
+  turned.log.length = 0;
+  expect(await fit(turned.app, 400)).toBe(true);
+  expect(turned.log).toEqual([['ribbon.setSize', 400, 34], ['ribbon.setPosition', at400.x, at400.y], ['ribbon.show', { activate: false }]]);
+  expect(mainMoves(turned.log)).toEqual([]);
+  await onTray(QUIT_ID, turned.app);
+});
+
+test('No focus steal AC3: after a { width: 0, height: 0 } hide, the next non-zero fit shows it again, and the one after does not', async () => {
+  const w = await initRibbon({ ribbonOn: true });
+  expect(await fit(w.app, 400)).toBe(true);
+  w.log.length = 0;
+  expect(await fit(w.app, 0, 0)).toBe(true);
+  expect(w.log).toEqual([['ribbon.hide', { app: false }]]);
+  w.log.length = 0;
+  expect(await fit(w.app, 520)).toBe(true);
+  const at520 = ribbonPlacement(MAIN_SCREEN, 'top', 'center', { width: 520, height: 34 });
+  expect(w.log).toEqual([['ribbon.setSize', 520, 34], ['ribbon.setPosition', at520.x, at520.y], ['ribbon.show', { activate: false }]]);
+  w.log.length = 0;
+  expect(await fit(w.app, 480)).toBe(true);
+  expect(ribbonShows(w.log)).toEqual([]);
+  expect(w.log.map((e) => e[0])).toEqual(['ribbon.setSize', 'ribbon.setPosition']);
+  await onTray(QUIT_ID, w.app);
+});
+
+test('No focus steal AC4: turned off and on again, a new window or a kept one, the first non-zero fit shows it and the next does not', async () => {
+  // a new window: off closes it, on opens another
+  const w = await initRibbon({ ribbonOn: true });
+  expect(await fit(w.app, 400)).toBe(true);
+  await onMenu(RIBBON_ID, w.app);
+  await onMenu(RIBBON_ID, w.app);
+  expect(ribbonOpens(w.log)).toHaveLength(2);
+  w.log.length = 0;
+  expect(await fit(w.app, 400)).toBe(true);
+  expect(ribbonShows(w.log)).toEqual([['ribbon.show', { activate: false }]]);
+  w.log.length = 0;
+  expect(await fit(w.app, 520)).toBe(true);
+  expect(ribbonShows(w.log)).toEqual([]);
+  // a kept window: off and on again while an earlier window is still open, so it is told the settings, not reopened
+  await onMenu(RIBBON_ID, w.app);
+  w.open.add('ribbon');
+  w.log.length = 0;
+  await onMenu(RIBBON_ID, w.app);
+  expect(ribbonOpens(w.log)).toEqual([]);
+  expect(ribbonPushes(w.log)).toHaveLength(1);
+  w.log.length = 0;
+  expect(await fit(w.app, 400)).toBe(true);
+  expect(ribbonShows(w.log)).toEqual([['ribbon.show', { activate: false }]]);
+  w.log.length = 0;
+  expect(await fit(w.app, 520)).toBe(true);
+  expect(ribbonShows(w.log)).toEqual([]);
+  await onTray(QUIT_ID, w.app);
+  // a kept window from an earlier lifecycle: the next launch finds it open and keeps it
+  const shown = await initRibbon({ ribbonOn: true });
+  expect(await fit(shown.app, 400)).toBe(true);
+  await onTray(QUIT_ID, shown.app);
+  const kept = await initRibbon({ ribbonOn: true }, true, (k) => void k.open.add('ribbon'));
+  await waitFor(() => ribbonPushes(kept.log).length > 0);
+  expect(ribbonOpens(kept.log)).toEqual([]);
+  expect(ribbonPushes(kept.log)).toHaveLength(1);
+  kept.log.length = 0;
+  expect(await fit(kept.app, 400)).toBe(true);
+  expect(ribbonShows(kept.log)).toEqual([['ribbon.show', { activate: false }]]);
+  kept.log.length = 0;
+  expect(await fit(kept.app, 520)).toBe(true);
+  expect(ribbonShows(kept.log)).toEqual([]);
+  await onTray(QUIT_ID, kept.app);
 });
 
 test('Ribbon AC2: a malformed fitRibbon, or one from any other window, changes nothing', async () => {
