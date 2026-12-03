@@ -574,10 +574,14 @@ describe('ribbon-polish AC1: the cursor poll runs only while the Ribbon shows an
     expect(calls).toEqual([]);
   });
 
-  test("tinyjs.json's api.enable contains app.mousePosition; the reader narrows window.tiny", async () => {
+  test("tinyjs.json's api.enable contains the wire name app.mouse, not app.mousePosition; the reader narrows window.tiny", async () => {
     const tiny: unknown = JSON.parse(readFileSync(join(import.meta.dir, '..', '..', 'andon', 'tinyjs.json'), 'utf8'));
     const enable = typeof tiny === 'object' && tiny !== null && 'api' in tiny && typeof tiny.api === 'object' && tiny.api !== null && 'enable' in tiny.api && Array.isArray(tiny.api.enable) ? tiny.api.enable : [];
-    expect(enable).toContain('app.mousePosition');
+    // Tiny JS's API gate matches the wire name (exactly, or by `prefix.*`), and Tiny JS's
+    // `runtime/tiny.js` sends `tiny.app.mousePosition()` as `app.mouse`: pinned as a literal, so a
+    // rename upstream fails here instead of refusing every read in silence.
+    expect(enable).toContain('app.mouse');
+    expect(enable).not.toContain('app.mousePosition');
     expect(cursorReader('mac', undefined)).toBeNull();
     expect(cursorReader('mac', { app: {} })).toBeNull();
     expect(cursorReader('mac', { app: { mousePosition: 5 } })).toBeNull();
@@ -608,6 +612,119 @@ describe('ribbon-polish AC1: the cursor poll runs only while the Ribbon shows an
     expect(cursorAt(outAt())).toBeNull();
     expect(cursorAt({ x: 1, y: 2, window: null })).toBeNull();
     for (const bad of [null, 5, {}, { window: 3 }, { window: { x: 1, y: 2 } }, { window: { x: 'a', y: 2, inside: true } }, { window: { x: Number.NaN, y: 2, inside: true } }]) expect(cursorAt(bad)).toBeUndefined();
+  });
+});
+
+describe('ribbon-poll-allowlist: a failed cursor read warns once', () => {
+  const setup = (read: (() => Promise<unknown>) | null, st: { shown: boolean; focused: boolean }, withWarn = true) => {
+    const clock = fakeClock();
+    const calls: string[] = [];
+    const warned: unknown[] = [];
+    const poll = cursorPoll<string>({
+      timers: clock,
+      read,
+      shown: () => st.shown,
+      focused: () => st.focused,
+      hit: (x) => (x < 50 ? 'A' : x < 100 ? 'B' : null),
+      enter: (el) => calls.push(`enter ${el}`),
+      leave: (el) => calls.push(`leave ${el}`),
+      out: () => calls.push('out'),
+      ...(withWarn ? { warn: (reason: unknown) => warned.push(reason) } : {}),
+    });
+    return { clock, calls, poll, warned };
+  };
+
+  test('AC3: a rejecting reader warns exactly once with the reason, and the poll stops for good', async () => {
+    const refused = new Error('"app.mouse" is disabled by tinyjs.json "api"');
+    const cur = fakeCursor([refused]);
+    const st = { shown: true, focused: false };
+    const { clock, poll, calls, warned } = setup(cur.read, st);
+    poll.check();
+    await step(clock);
+    expect(cur.reads()).toBe(1);
+    expect(warned).toEqual([refused]);
+    expect(clock.pending()).toBe(0);
+    await step(clock, 5);
+    poll.check();
+    await step(clock, 3);
+    st.focused = true;
+    poll.check();
+    st.focused = false;
+    poll.check();
+    await step(clock, 3);
+    expect(cur.reads()).toBe(1);
+    expect(warned).toEqual([refused]);
+    expect(calls).toEqual([]);
+    expect(clock.pending()).toBe(0);
+  });
+
+  test('AC4: a reader that throws at once, or answers what cursorAt cannot narrow, warns exactly once and stops', async () => {
+    const gone = new Error('gone');
+    let thrown = 0;
+    const throwing = setup(() => {
+      thrown++;
+      throw gone;
+    }, { shown: true, focused: false });
+    throwing.poll.check();
+    await step(throwing.clock);
+    expect(throwing.warned).toEqual([gone]);
+    throwing.poll.check();
+    await step(throwing.clock, 3);
+    expect(thrown).toBe(1);
+    expect(throwing.warned).toHaveLength(1);
+    expect(throwing.clock.pending()).toBe(0);
+    for (const bad of ['nope', { window: { inside: 'yes' } }, null]) {
+      const cur = fakeCursor([bad]);
+      const { clock, poll, calls, warned } = setup(cur.read, { shown: true, focused: false });
+      poll.check();
+      await step(clock);
+      expect(warned).toHaveLength(1);
+      poll.check();
+      await step(clock, 3);
+      expect(cur.reads()).toBe(1);
+      expect(warned).toHaveLength(1);
+      expect(calls).toEqual([]);
+      expect(clock.pending()).toBe(0);
+    }
+  });
+
+  test('AC5: a missing reader, or one that always answers, never warns through shown, focused, and hidden changes', async () => {
+    for (const read of [null, fakeCursor([inAt(10, 10), inAt(60, 10), outAt()]).read]) {
+      const st = { shown: true, focused: false };
+      const { clock, poll, warned } = setup(read, st);
+      poll.check();
+      await step(clock, 4);
+      st.focused = true;
+      poll.check();
+      await step(clock, 2);
+      st.focused = false;
+      poll.check();
+      await step(clock, 2);
+      st.shown = false;
+      poll.check();
+      await step(clock, 2);
+      st.shown = true;
+      poll.check();
+      await step(clock, 2);
+      poll.stop();
+      expect(warned).toEqual([]);
+    }
+  });
+
+  test('AC5: without warn, a failing reader still fails quietly and stops', async () => {
+    const cur = fakeCursor([new Error('denied')]);
+    const { clock, poll, warned } = setup(cur.read, { shown: true, focused: false }, false);
+    poll.check();
+    await step(clock, 3);
+    expect(cur.reads()).toBe(1);
+    expect(warned).toEqual([]);
+    expect(clock.pending()).toBe(0);
+  });
+
+  test('Ribbon.svelte passes a warn that logs one console.warn line naming the refused cursor read', () => {
+    const v = readFileSync(join(import.meta.dir, 'Ribbon.svelte'), 'utf8');
+    expect(v).toMatch(/warn: \(reason\) => console\.warn\('Ribbon: the cursor read \(tiny\.app\.mousePosition, wire name app\.mouse\) was refused or failed; hover while Andon is inactive is off:', reason\),/);
+    expect(v.match(/console\.warn\(/g)).toHaveLength(1);
   });
 });
 

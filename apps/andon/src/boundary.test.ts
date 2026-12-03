@@ -360,7 +360,9 @@ describe('AC6: tinyjs.json', () => {
           'fitRibbon',
           'openThread',
           'openProject',
-          'app.mousePosition', // ribbon-polish: the Ribbon page polls the cursor while Andon is inactive
+          // ribbon-polish: the Ribbon page polls the cursor while Andon is inactive. The gate matches
+          // the wire name, and Tiny JS's `runtime/tiny.js` sends `tiny.app.mousePosition()` as `app.mouse`.
+          'app.mouse',
         ],
       },
       about: 'menu',
@@ -476,11 +478,13 @@ describe('AC6: tinyjs.json', () => {
     const afterRibbon = [...after100.slice(0, atJob), `event.${OPEN_PROJECT_EVENT}`, `event.${RIBBON_EVENT}`, ...after100.slice(atJob).filter((e) => e !== FIT_WIDGET_METHOD && e !== ENTER_MINI_METHOD), FIT_RIBBON_METHOD, OPEN_THREAD_METHOD, OPEN_PROJECT_METHOD];
     expect(afterRibbon.filter((e) => !after100.includes(String(e)))).toEqual(['event.openproject', 'event.ribbon', 'fitRibbon', 'openThread', 'openProject']);
     expect(after100.filter((e) => !afterRibbon.includes(String(e)))).toEqual(['fitWidget', 'enterMini']);
-    // Ribbon polish: plus exactly one Tiny JS page API, `app.mousePosition` (the Ribbon page polls the
-    // cursor while Andon is inactive, so hover works without a click first), and no method or event.
-    const MOUSE_POSITION = 'app.mousePosition';
-    const afterPolish = [...afterRibbon, MOUSE_POSITION];
-    expect(afterPolish.filter((e) => !afterRibbon.includes(String(e)))).toEqual(['app.mousePosition']);
+    // Ribbon polish: plus exactly one Tiny JS page API, `tiny.app.mousePosition()` (the Ribbon page polls
+    // the cursor while Andon is inactive, so hover works without a click first), and no method or event.
+    // The gate matches the wire name, not the method: Tiny JS's `runtime/tiny.js` sends
+    // `app.mousePosition()` as `app.mouse` (ribbon-poll-allowlist: `app.mousePosition` never matched).
+    const MOUSE_WIRE = 'app.mouse';
+    const afterPolish = [...afterRibbon, MOUSE_WIRE];
+    expect(afterPolish.filter((e) => !afterRibbon.includes(String(e)))).toEqual(['app.mouse']);
     expect(cfg.api).toEqual({ disable: ['*'], enable: afterPolish });
     const enable = isRecord(cfg.api) && Array.isArray(cfg.api.enable) ? cfg.api.enable : [];
     const events = (list: readonly unknown[]): unknown[] => list.filter((e) => typeof e === 'string' && e.startsWith('event.'));
@@ -501,7 +505,8 @@ describe('AC6: tinyjs.json', () => {
     // enterMini; the Ribbon: less fitWidget and enterMini, plus two events and three methods
     expect(after076.every((e) => enable.includes(e))).toBe(true);
     expect(enable).toHaveLength(after076.length + 9);
-    expect(enable.filter((e) => typeof e === 'string' && e.startsWith('app.'))).toEqual(['app.mousePosition']);
+    expect(enable.filter((e) => typeof e === 'string' && e.startsWith('app.'))).toEqual(['app.mouse']);
+    expect(enable).not.toContain('app.mousePosition');
     expect(enable).not.toContain('event.deskwidget');
     expect(enable).not.toContain('fitWidget');
     expect(enable).not.toContain('enterMini');

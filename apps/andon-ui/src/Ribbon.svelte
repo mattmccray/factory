@@ -266,6 +266,8 @@
       onmouseleave();
       arm?.leave();
     },
+    // A refused or failing read stops the poll for good: said once, so the missing hover has a cause.
+    warn: (reason) => console.warn('Ribbon: the cursor read (tiny.app.mousePosition, wire name app.mouse) was refused or failed; hover while Andon is inactive is off:', reason),
   });
   // The Ribbon shows or hides with the size asked: the poll starts or stops to match.
   $effect(() => {
