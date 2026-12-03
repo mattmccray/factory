@@ -514,7 +514,8 @@ export function cursorAt(v: unknown): CursorAt | undefined {
 }
 
 /** The page's cursor reader: the Mac app's `tiny.app.mousePosition` (found by narrowing the page's
- *  `window.tiny`, passed in as `unknown`), or null in a browser or when it isn't there. */
+ *  `window.tiny`, passed in as `unknown`), or null in a browser or when it isn't there. Its wire name
+ *  is `app.mouse` (Tiny JS `runtime/tiny.js`), which tinyjs.json's `api` gate must enable. */
 export function cursorReader(mode: ShellMode, host: unknown): (() => Promise<unknown>) | null {
   if (mode !== 'mac' || !isRecord(host) || !isRecord(host.app)) return null;
   const app = host.app;
@@ -526,10 +527,19 @@ export function cursorReader(mode: ShellMode, host: unknown): (() => Promise<unk
   };
 }
 
+/** A value as text for a warning: its JSON, or `String(v)` when it has none (or can't be serialized). */
+function asText(v: unknown): string {
+  try {
+    return JSON.stringify(v) ?? String(v);
+  } catch {
+    return String(v);
+  }
+}
+
 /** What the cursor poll runs on: all injected, so a test drives it with a fake clock. */
 export interface CursorPollDeps<T> {
   timers: Timers;
-  /** Reads the cursor (`tiny.app.mousePosition`); null when it isn't there (no poll). */
+  /** Reads the cursor (`tiny.app.mousePosition`, wire name `app.mouse`); null when it isn't there (no poll). */
   read: (() => Promise<unknown>) | null;
   /** The Ribbon shows: the size asked isn't `{ width: 0, height: 0 }`. */
   shown: () => boolean;
@@ -543,6 +553,9 @@ export interface CursorPollDeps<T> {
   leave: (el: T) => void;
   /** The cursor left the window (as a mouseleave). */
   out: () => void;
+  /** Told once, on the first failed read (a throw, a rejection such as the `api` gate's refusal, or
+   *  an answer `cursorAt` can't narrow), with its reason. Optional: without it a failure is silent. */
+  warn?: (reason: unknown) => void;
 }
 
 export interface CursorPoll {
@@ -557,7 +570,7 @@ export interface CursorPoll {
  * cursor and drives enter and leave as the element under it changes, and a window leave when it
  * leaves the window. Once the page has focus or the Ribbon hides, it stops, and leaves what it
  * entered; `check` starts it again when both hold once more. A missing or failing reader means no
- * poll, never an error.
+ * poll, never an error; a failing one is reported once, through `warn`.
  */
 export function cursorPoll<T>(d: CursorPollDeps<T>): CursorPoll {
   let timer: unknown = null;
@@ -597,22 +610,24 @@ export function cursorPoll<T>(d: CursorPollDeps<T>): CursorPoll {
     timer = d.timers.set(tick, CURSOR_POLL_MS);
     if (busy) return;
     busy = true;
-    const fail = (): void => {
+    const fail = (reason: unknown): void => {
       busy = false;
+      if (failed) return;
       failed = true;
       halt();
+      d.warn?.(reason);
     };
     let pending: Promise<unknown>;
     try {
       pending = read();
-    } catch {
-      return fail();
+    } catch (e) {
+      return fail(e);
     }
     pending.then(
       (v) => {
         busy = false;
         const at = cursorAt(v);
-        if (at === undefined) return fail();
+        if (at === undefined) return fail(new Error(`unexpected answer: ${asText(v)}`));
         if (timer !== null && wanted()) land(at);
       },
       fail,
