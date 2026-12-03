@@ -3530,7 +3530,7 @@ test('Ribbon AC2: its window opens with the Ribbon id and options on /?shell=mac
   await onTray(QUIT_ID, styled.app);
 });
 
-test('Ribbon AC2: a valid fitRibbon sizes, places, and shows the window; { width: 0, height: 0 } hides it', async () => {
+test('Ribbon AC2: a valid fitRibbon sizes, places, and shows the window; { width: 0, height: 0 } empties it to a click-through 1×1', async () => {
   const w = await initRibbon({ ribbonOn: true });
   w.log.length = 0;
   expect(await api.fitRibbon({ width: 400, height: 34 }, w.app, RIBBON_META)).toBe(true);
@@ -3550,7 +3550,8 @@ test('Ribbon AC2: a valid fitRibbon sizes, places, and shows the window; { width
   ]);
   w.log.length = 0;
   expect(await fitRibbon({ width: 0, height: 0 }, w.app, RIBBON_META)).toBe(true);
-  expect(w.log).toEqual([['ribbon.hide', { app: false }]]);
+  const at1 = ribbonPlacement(MAIN_SCREEN, 'top', 'center', { width: 1, height: 1 });
+  expect(w.log).toEqual([['ribbon.clickThrough', true], ['ribbon.setSize', 1, 1], ['ribbon.setPosition', at1.x, at1.y]]); // brief ribbon-quiet-peers: never hidden
   expect(mainMoves(w.log)).toEqual([]);
   await onTray(QUIT_ID, w.app);
 });
@@ -3587,21 +3588,106 @@ test('No focus steal AC2: the first non-zero fit after the window opens, at laun
   await onTray(QUIT_ID, turned.app);
 });
 
-test('No focus steal AC3: after a { width: 0, height: 0 } hide, the next non-zero fit shows it again, and the one after does not', async () => {
+/** The Ribbon's calls that would show or hide it. */
+const ribbonShowsOrHides = (log: unknown[][]): unknown[][] => log.filter((e) => e[0] === 'ribbon.show' || e[0] === 'ribbon.hide');
+/** The calls an empty fit makes: click-through on, then 1×1 placed as usual. */
+const emptied = (edge: 'top' | 'bottom' = 'top', align: 'left' | 'center' | 'right' = 'center'): unknown[][] => {
+  const at1 = ribbonPlacement(MAIN_SCREEN, edge, align, { width: 1, height: 1 });
+  return [['ribbon.clickThrough', true], ['ribbon.setSize', 1, 1], ['ribbon.setPosition', at1.x, at1.y]];
+};
+
+test('Quiet peers AC3: the first fit after the window opens shows it once without activating: with content sized and placed, empty as a click-through 1×1', async () => {
+  const at400 = ribbonPlacement(MAIN_SCREEN, 'top', 'center', { width: 400, height: 34 });
+  const content = await initRibbon({ ribbonOn: true });
+  content.log.length = 0;
+  expect(await fit(content.app, 400)).toBe(true);
+  expect(content.log).toEqual([['ribbon.setSize', 400, 34], ['ribbon.setPosition', at400.x, at400.y], ['ribbon.show', { activate: false }]]);
+  await onTray(QUIT_ID, content.app);
+  const empty = await initRibbon({ ribbonOn: true });
+  empty.log.length = 0;
+  expect(await fit(empty.app, 0, 0)).toBe(true);
+  expect(empty.log).toEqual([...emptied(), ['ribbon.show', { activate: false }]]);
+  // the next fits, empty or not, never show it again
+  empty.log.length = 0;
+  expect(await fit(empty.app, 0, 0)).toBe(true);
+  expect(await fit(empty.app, 400)).toBe(true);
+  expect(ribbonShowsOrHides(empty.log)).toEqual([]);
+  expect(mainMoves(empty.log)).toEqual([]);
+  await onTray(QUIT_ID, empty.app);
+});
+
+test('Quiet peers AC4: a shown Ribbon fit to { width: 0, height: 0 } is never hidden or shown: click-through on, then 1×1, placed', async () => {
   const w = await initRibbon({ ribbonOn: true });
   expect(await fit(w.app, 400)).toBe(true);
   w.log.length = 0;
   expect(await fit(w.app, 0, 0)).toBe(true);
-  expect(w.log).toEqual([['ribbon.hide', { app: false }]]);
+  expect(w.log).toEqual(emptied());
+  // placed as usual for the edge and alignment: bottom-right here
+  await setSetting({ key: 'ribbonEdge', value: 'bottom' }, w.app, SETTINGS_META);
+  await setSetting({ key: 'ribbonAlign', value: 'right' }, w.app, SETTINGS_META);
+  expect(await fit(w.app, 400)).toBe(true);
+  w.log.length = 0;
+  expect(await fit(w.app, 0, 0)).toBe(true);
+  expect(w.log).toEqual(emptied('bottom', 'right'));
+  await onTray(QUIT_ID, w.app);
+});
+
+test('Quiet peers AC5: content after an empty Ribbon turns click-through off before sizing and placing it, never showing it; later fits only size and place', async () => {
+  const w = await initRibbon({ ribbonOn: true });
+  expect(await fit(w.app, 400)).toBe(true);
+  expect(await fit(w.app, 0, 0)).toBe(true);
   w.log.length = 0;
   expect(await fit(w.app, 520)).toBe(true);
   const at520 = ribbonPlacement(MAIN_SCREEN, 'top', 'center', { width: 520, height: 34 });
-  expect(w.log).toEqual([['ribbon.setSize', 520, 34], ['ribbon.setPosition', at520.x, at520.y], ['ribbon.show', { activate: false }]]);
+  expect(w.log).toEqual([['ribbon.clickThrough', false], ['ribbon.setSize', 520, 34], ['ribbon.setPosition', at520.x, at520.y]]);
+  for (const width of [480, 480, 600]) {
+    w.log.length = 0;
+    expect(await fit(w.app, width)).toBe(true);
+    expect({ width, calls: w.log.map((e) => e[0]) }).toEqual({ width, calls: ['ribbon.setSize', 'ribbon.setPosition'] });
+  }
+  // empty again, then content again: the same toggles, still no show or hide
   w.log.length = 0;
-  expect(await fit(w.app, 480)).toBe(true);
-  expect(ribbonShows(w.log)).toEqual([]);
-  expect(w.log.map((e) => e[0])).toEqual(['ribbon.setSize', 'ribbon.setPosition']);
+  expect(await fit(w.app, 0, 0)).toBe(true);
+  expect(await fit(w.app, 400)).toBe(true);
+  expect(w.log.map((e) => e[0])).toEqual(['ribbon.clickThrough', 'ribbon.setSize', 'ribbon.setPosition', 'ribbon.clickThrough', 'ribbon.setSize', 'ribbon.setPosition']);
+  expect(ribbonShowsOrHides(w.log)).toEqual([]);
+  expect(mainMoves(w.log)).toEqual([]);
   await onTray(QUIT_ID, w.app);
+});
+
+test('Quiet peers (assumed): a settings change while the Ribbon is empty re-places the 1×1 window', async () => {
+  const w = await initRibbon({ ribbonOn: true });
+  expect(await fit(w.app, 0, 0)).toBe(true);
+  w.log.length = 0;
+  await setSetting({ key: 'ribbonEdge', value: 'bottom' }, w.app, SETTINGS_META);
+  const at1 = ribbonPlacement(MAIN_SCREEN, 'bottom', 'center', { width: 1, height: 1 });
+  expect(w.log.filter((e) => typeof e[0] === 'string' && e[0].startsWith('ribbon.'))).toEqual([['ribbon.setPosition', at1.x, at1.y]]);
+  await onTray(QUIT_ID, w.app);
+});
+
+test('Quiet peers AC6: turned off and on again, or relaunched, the new window shows on its first fit, empty or not, and not after', async () => {
+  const w = await initRibbon({ ribbonOn: true });
+  expect(await fit(w.app, 0, 0)).toBe(true);
+  await onMenu(RIBBON_ID, w.app);
+  await onMenu(RIBBON_ID, w.app);
+  expect(ribbonOpens(w.log)).toHaveLength(2);
+  w.log.length = 0;
+  expect(await fit(w.app, 0, 0)).toBe(true);
+  expect(ribbonShows(w.log)).toEqual([['ribbon.show', { activate: false }]]);
+  w.log.length = 0;
+  expect(await fit(w.app, 400)).toBe(true);
+  expect(await fit(w.app, 0, 0)).toBe(true);
+  expect(ribbonShowsOrHides(w.log)).toEqual([]);
+  await onTray(QUIT_ID, w.app);
+  // relaunched through init
+  const again = await initRibbon({ ribbonOn: true });
+  again.log.length = 0;
+  expect(await fit(again.app, 0, 0)).toBe(true);
+  expect(ribbonShows(again.log)).toEqual([['ribbon.show', { activate: false }]]);
+  again.log.length = 0;
+  expect(await fit(again.app, 400)).toBe(true);
+  expect(again.log.map((e) => e[0])).toEqual(['ribbon.clickThrough', 'ribbon.setSize', 'ribbon.setPosition']);
+  await onTray(QUIT_ID, again.app);
 });
 
 test('No focus steal AC4: turned off and on again, a new window or a kept one, the first non-zero fit shows it and the next does not', async () => {
