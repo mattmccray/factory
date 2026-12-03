@@ -9,4 +9,4 @@ One feature per line — what "done" looks like, not the history. Add lines with
 
 Lines are in dependency order. Fuzzy ones should go through `/factory explore` first.
 
-- [ ] Ribbon cursor poll allowlist — `apps/andon/tinyjs.json` enables `app.mouse` (the wire name `tiny.app.mousePosition()` calls; see docs/design/ribbon/shell-research.md) instead of `app.mousePosition`; a test pins the name so a refused read cannot recur silently; the Ribbon poll logs once to the console when its cursor read is refused; no other behavior change
+- [x] Ribbon cursor poll allowlist — `apps/andon/tinyjs.json` enables `app.mouse` (the wire name `tiny.app.mousePosition()` calls; see docs/design/ribbon/shell-research.md) instead of `app.mousePosition`; a test pins the name so a refused read cannot recur silently; the Ribbon poll logs once to the console when its cursor read is refused; no other behavior change → 108-ribbon-poll-allowlist
