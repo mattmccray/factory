@@ -1,6 +1,7 @@
 # Ribbon updates never steal focus
 
-- Status: ready
+- Status: done
+- Job: 109-ribbon-no-focus-steal (merged 74ec983, 2026-12-03)
 - Sources: Matt's report on 2026-12-03 (Ribbon and Andon updates, such as a host going down,
   take focus from the active app; with Stage Manager on, the whole stage is swept away);
   `apps/andon/src/backend.ts` (`fitRibbon`, `openRibbon`), `apps/andon/src/appmenu.ts`
