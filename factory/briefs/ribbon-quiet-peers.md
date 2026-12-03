@@ -1,6 +1,7 @@
 # Quiet Ribbon: no peer-down chips, no re-show
 
-- Status: ready
+- Status: done
+- Job: 110-ribbon-quiet-peers (merged efd33ff, 2026-12-03)
 - Sources: Matt's report on 2026-12-03 (a peer going down pulls focus to Andon while job chips
   don't, and peers flicker down and up several times an hour on his network); brief
   `factory/briefs/ribbon-no-focus-steal.md` (job 109); `apps/andon-ui/src/ribbon.ts`

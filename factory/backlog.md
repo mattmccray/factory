@@ -9,4 +9,3 @@ One feature per line — what "done" looks like, not the history. Add lines with
 
 Lines are in dependency order. Fuzzy ones should go through `/factory explore` first.
 
-- [x] Quiet Ribbon: no peer-down chips, no re-show — peers going down add no Ribbon chip ("Andon offline" stays); an empty Ribbon stays shown at 1×1 with click-through instead of hiding, so updates never call `show` after its first appearance — brief: factory/briefs/ribbon-quiet-peers.md → 110-ribbon-quiet-peers
