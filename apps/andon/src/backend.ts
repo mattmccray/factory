@@ -569,8 +569,12 @@ async function moveRibbon(app: MacApp, uid: string): Promise<void> {
 /**
  * The Ribbon page asks for its window's size: answered only for the Ribbon window (while it is
  * open) and only for a whole width and height (`fitRequest`). `{ width: 0, height: 0 }` hides the
- * window; any other size sets it, places it for that size on its display (`ribbonPlacement`), and
- * shows it without taking focus. False, with nothing done, for anything else.
+ * window; any other size sets it and places it for that size on its display (`ribbonPlacement`).
+ * It is shown (without taking focus) only when it goes from not shown to shown: the first non-zero
+ * fit after its window opens (`openRibbon`), after a hide, or after a relaunch (`init`), which is
+ * exactly while `ribbonSize` is null. A fit of a Ribbon already shown never calls `show`, which in
+ * Tiny JS un-hides Andon and orders the panel front (brief ribbon-no-focus-steal). False, with
+ * nothing done, for anything else.
  */
 export async function fitRibbon(params: unknown, app: MacApp, meta: unknown): Promise<boolean> {
   if (!fromRibbonWindow(meta)) return false;
@@ -583,10 +587,11 @@ export async function fitRibbon(params: unknown, app: MacApp, meta: unknown): Pr
     return true;
   }
   const screen = ribbonScreen(await knownScreens(app));
+  const wasHidden = ribbonSize === null;
   ribbonSize = req;
   win.setSize(req.width, req.height);
   placeRibbon(app, screen);
-  win.show({ activate: false });
+  if (wasHidden) win.show({ activate: false });
   return true;
 }
 
