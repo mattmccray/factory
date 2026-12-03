@@ -32,8 +32,8 @@ and `factory/briefs/andon-ribbon-window.md`, explored with Matt on 2026-12-02.
   sit in a small bracket inside the chip, showing its progress ("2/5" members merged).
 - **Needs-you chips.** A job that needs you breaks out into its own red chip at the leading edge,
   showing its project, job id, why it waits, and how long ("factory 108 · gate red · 14m").
-- **The offline chip.** A small gray chip appears when the service connection drops, or when a
-  peer machine is down, naming it.
+- **The offline chip.** A small gray chip appears when the service connection drops. A peer
+  machine going down adds no chip: the main window's machine list shows it.
 - **Merges.** A just-merged pill goes green, then fades out.
 - **No timers or counts at rest.** The tooltip has the details.
 - **Two styles, a setting:**
